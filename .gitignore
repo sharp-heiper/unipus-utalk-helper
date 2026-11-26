@@ -1,0 +1,11 @@
+node_modules/
+dist/
+release/
+*.zip
+*.crx
+*.pem
+.mimosa/
+.DS_Store
+Thumbs.db
+.env*
+逆向与方案.md

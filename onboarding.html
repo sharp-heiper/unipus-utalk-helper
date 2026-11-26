@@ -1,0 +1,877 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <meta name="color-scheme" content="light dark">
+  <title>欢迎使用 Unipus 练一练助手</title>
+  <style>
+    :root {
+      color-scheme: light dark;
+      --bg: #f6f7fa;
+      --surface: #ffffff;
+      --surface-card: #f6f7fa;
+      --surface-hover: #eef1f6;
+      --input-bg: #ffffff;
+      --border: #e6e9f0;
+      --border-strong: #d3d9e4;
+      --fg: #111827;
+      --fg-2: #4b5563;
+      --fg-3: #6b7280;
+      --accent: #2563eb;
+      --accent-hover: #1d4ed8;
+      --accent-fg: #1d4ed8;
+      --accent-soft: #eef4ff;
+      --accent-ring: rgba(37, 99, 235, 0.22);
+      --ok: #15803d;
+      --ok-bg: #eefbf3;
+      --ok-border: #bbf7d0;
+      --warn: #b45309;
+      --warn-bg: #fffbeb;
+      --warn-border: #fde68a;
+      --err: #be123c;
+      --err-bg: #fff1f2;
+      --err-border: #fecdd3;
+      --shadow: 0 12px 36px -10px rgba(15, 23, 42, 0.10), 0 2px 6px -1px rgba(15, 23, 42, 0.04);
+    }
+
+    :root[data-theme="light"] {
+      color-scheme: light;
+    }
+
+    :root[data-theme="dark"] {
+      color-scheme: dark;
+      --bg: #0c0f16;
+      --surface: #12151e;
+      --surface-card: #191e2b;
+      --surface-hover: #22293a;
+      --input-bg: #0e1118;
+      --border: rgba(255, 255, 255, 0.09);
+      --border-strong: rgba(255, 255, 255, 0.16);
+      --fg: #f3f6fb;
+      --fg-2: #b4c0d4;
+      --fg-3: #8492a9;
+      --accent: #3b82f6;
+      --accent-hover: #2563eb;
+      --accent-fg: #60a5fa;
+      --accent-soft: rgba(59, 130, 246, 0.16);
+      --accent-ring: rgba(96, 165, 250, 0.28);
+      --ok: #34d399;
+      --ok-bg: rgba(52, 211, 153, 0.12);
+      --ok-border: rgba(52, 211, 153, 0.28);
+      --warn: #fbbf24;
+      --warn-bg: rgba(251, 191, 36, 0.12);
+      --warn-border: rgba(251, 191, 36, 0.30);
+      --err: #fb7185;
+      --err-bg: rgba(251, 113, 133, 0.12);
+      --err-border: rgba(251, 113, 133, 0.32);
+      --shadow: 0 20px 50px -14px rgba(0, 0, 0, 0.65), 0 0 0 1px rgba(255, 255, 255, 0.06);
+    }
+
+    @media (prefers-color-scheme: dark) {
+      :root:not([data-theme="light"]) {
+        color-scheme: dark;
+        --bg: #0c0f16;
+        --surface: #12151e;
+        --surface-card: #191e2b;
+        --surface-hover: #22293a;
+        --input-bg: #0e1118;
+        --border: rgba(255, 255, 255, 0.09);
+        --border-strong: rgba(255, 255, 255, 0.16);
+        --fg: #f3f6fb;
+        --fg-2: #b4c0d4;
+        --fg-3: #8492a9;
+        --accent: #3b82f6;
+        --accent-hover: #2563eb;
+        --accent-fg: #60a5fa;
+        --accent-soft: rgba(59, 130, 246, 0.16);
+        --accent-ring: rgba(96, 165, 250, 0.28);
+        --ok: #34d399;
+        --ok-bg: rgba(52, 211, 153, 0.12);
+        --ok-border: rgba(52, 211, 153, 0.28);
+        --warn: #fbbf24;
+        --warn-bg: rgba(251, 191, 36, 0.12);
+        --warn-border: rgba(251, 191, 36, 0.30);
+        --err: #fb7185;
+        --err-bg: rgba(251, 113, 133, 0.12);
+        --err-border: rgba(251, 113, 133, 0.32);
+        --shadow: 0 20px 50px -14px rgba(0, 0, 0, 0.65), 0 0 0 1px rgba(255, 255, 255, 0.06);
+      }
+    }
+
+    *, *::before, *::after {
+      box-sizing: border-box;
+    }
+
+    [hidden] {
+      display: none !important;
+    }
+
+    button,
+    a,
+    select {
+      color-scheme: inherit;
+    }
+
+    select option,
+    select optgroup {
+      background: var(--input-bg);
+      color: var(--fg);
+    }
+
+    ::-webkit-scrollbar {
+      width: 6px;
+      height: 6px;
+    }
+
+    ::-webkit-scrollbar-track {
+      background: transparent;
+    }
+
+    ::-webkit-scrollbar-thumb {
+      background: rgba(100, 116, 139, 0.34);
+      border-radius: 999px;
+    }
+
+    ::-webkit-scrollbar-thumb:hover {
+      background: rgba(100, 116, 139, 0.56);
+    }
+
+    ::-webkit-scrollbar-button {
+      display: none;
+      width: 0;
+      height: 0;
+    }
+
+    :root[data-theme="dark"] ::-webkit-scrollbar-thumb {
+      background: rgba(148, 163, 184, 0.32);
+    }
+
+    :root[data-theme="dark"] ::-webkit-scrollbar-thumb:hover {
+      background: rgba(148, 163, 184, 0.54);
+    }
+
+    @media (prefers-color-scheme: dark) {
+      :root:not([data-theme="light"]) ::-webkit-scrollbar-thumb {
+        background: rgba(148, 163, 184, 0.32);
+      }
+
+      :root:not([data-theme="light"]) ::-webkit-scrollbar-thumb:hover {
+        background: rgba(148, 163, 184, 0.54);
+      }
+    }
+
+    :focus-visible {
+      outline: 2px solid var(--accent);
+      outline-offset: 2px;
+    }
+
+    body {
+      margin: 0;
+      min-height: 100vh;
+      padding: 40px 20px;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      background: var(--bg);
+      color: var(--fg);
+      font-family: "PingFang SC", "Noto Sans SC", "HarmonyOS Sans SC", "MiSans", "Hiragino Sans GB", "Segoe UI", "Microsoft YaHei", sans-serif;
+      font-size: 14.5px;
+      line-height: 1.75;
+    }
+
+    .card {
+      width: 100%;
+      max-width: 632px;
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: 16px;
+      box-shadow: var(--shadow);
+      overflow: hidden;
+    }
+
+    .card-head {
+      display: flex;
+      align-items: center;
+      gap: 14px;
+      padding: 20px 26px 18px;
+      border-bottom: 1px solid var(--border);
+      background: var(--surface);
+    }
+
+    .head-icon {
+      width: 40px;
+      height: 40px;
+      flex: 0 0 40px;
+      border-radius: 11px;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      background: var(--err-bg);
+      color: var(--err);
+    }
+
+    .head-icon.is-step2 {
+      background: var(--accent-soft);
+      color: var(--accent-fg);
+    }
+
+    .head-icon.is-done {
+      background: var(--ok-bg);
+      color: var(--ok);
+    }
+
+    .head-text {
+      flex: 1;
+      min-width: 0;
+    }
+
+    .head-title {
+      margin: 0;
+      font-size: 21px;
+      font-weight: 700;
+      line-height: 1.35;
+      letter-spacing: -0.01em;
+      color: var(--fg);
+    }
+
+    .head-sub {
+      margin: 3px 0 0;
+      font-size: 13.5px;
+      line-height: 1.5;
+      color: var(--fg-3);
+    }
+
+    .head-right {
+      flex: 0 0 auto;
+      display: inline-flex;
+      align-items: center;
+      gap: 8px;
+    }
+
+    .theme-btn {
+      width: 32px;
+      height: 32px;
+      padding: 0;
+      border-radius: 9px;
+      border: 1px solid var(--border);
+      background: var(--surface-card);
+      color: var(--fg-2);
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      cursor: pointer;
+      transition: background-color 0.15s, border-color 0.15s, color 0.15s;
+    }
+
+    .theme-btn:hover {
+      background: var(--surface-hover);
+      border-color: var(--border-strong);
+      color: var(--fg);
+    }
+
+    .theme-btn:focus-visible {
+      outline: 2px solid var(--accent);
+      outline-offset: 2px;
+      box-shadow: 0 0 0 3px var(--accent-ring);
+    }
+
+    .theme-btn .icon-sun {
+      display: none;
+    }
+
+    .theme-btn .icon-moon {
+      display: block;
+    }
+
+    :root[data-theme="dark"] .theme-btn .icon-sun {
+      display: block;
+    }
+
+    :root[data-theme="dark"] .theme-btn .icon-moon {
+      display: none;
+    }
+
+    @media (prefers-color-scheme: dark) {
+      :root:not([data-theme="light"]) .theme-btn .icon-sun {
+        display: block;
+      }
+
+      :root:not([data-theme="light"]) .theme-btn .icon-moon {
+        display: none;
+      }
+    }
+
+    .version-badge {
+      flex: 0 0 auto;
+      padding: 4px 10px;
+      border-radius: 999px;
+      background: var(--surface-card);
+      border: 1px solid var(--border);
+      color: var(--fg-2);
+      font-size: 12.5px;
+      font-weight: 600;
+      font-variant-numeric: tabular-nums;
+      line-height: 1.4;
+      white-space: nowrap;
+    }
+
+    .card-body {
+      padding: 24px 26px;
+    }
+
+    .step-view {
+      display: flex;
+      flex-direction: column;
+      gap: 20px;
+    }
+
+    .lead {
+      margin: 0;
+      font-size: 16px;
+      line-height: 1.8;
+      color: var(--fg);
+    }
+
+    .lead strong {
+      font-weight: 600;
+      color: var(--fg);
+    }
+
+    .alert-box {
+      padding: 18px 20px;
+      border-radius: 12px;
+      background: var(--surface-card);
+      border: 1px solid var(--border);
+    }
+
+    .alert-title {
+      margin: 0 0 10px;
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      font-size: 15.5px;
+      font-weight: 700;
+      line-height: 1.45;
+      color: var(--err);
+    }
+
+    .alert-list {
+      margin: 0;
+      padding-left: 20px;
+      font-size: 14.5px;
+      line-height: 1.8;
+      color: var(--fg-2);
+    }
+
+    .alert-list li {
+      margin-bottom: 10px;
+    }
+
+    .alert-list li:last-child {
+      margin-bottom: 0;
+    }
+
+    .alert-list strong {
+      color: var(--fg);
+      font-weight: 600;
+    }
+
+    .risk-text {
+      color: var(--err);
+      font-weight: 600;
+    }
+
+    .sec {
+      display: flex;
+      flex-direction: column;
+      gap: 12px;
+    }
+
+    .sec-title {
+      margin: 0;
+      font-size: 15.5px;
+      font-weight: 700;
+      line-height: 1.45;
+      color: var(--fg);
+    }
+
+    .steps-list {
+      display: flex;
+      flex-direction: column;
+      gap: 12px;
+    }
+
+    .step-item {
+      display: flex;
+      align-items: flex-start;
+      gap: 12px;
+      padding: 12px 14px;
+      border-radius: 11px;
+      background: var(--surface-card);
+      border: 1px solid var(--border);
+    }
+
+    .step-num {
+      width: 24px;
+      height: 24px;
+      flex: 0 0 24px;
+      margin-top: 2px;
+      border-radius: 50%;
+      background: var(--accent-soft);
+      color: var(--accent-fg);
+      font-size: 13px;
+      font-weight: 700;
+      font-variant-numeric: tabular-nums;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+    }
+
+    .step-txt {
+      flex: 1;
+      min-width: 0;
+      font-size: 14.5px;
+      line-height: 1.75;
+      color: var(--fg-2);
+    }
+
+    .step-txt strong {
+      color: var(--fg);
+      font-weight: 600;
+    }
+
+    .mode-grid {
+      display: flex;
+      flex-direction: column;
+      gap: 10px;
+    }
+
+    .mode-card {
+      padding: 14px 17px;
+      border-radius: 12px;
+      background: var(--surface-card);
+      border: 1px solid var(--border);
+    }
+
+    .mode-card-head {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+      margin-bottom: 5px;
+      flex-wrap: wrap;
+    }
+
+    .mode-name {
+      font-size: 15.5px;
+      font-weight: 700;
+      color: var(--fg);
+    }
+
+    .mode-tag {
+      padding: 2px 9px;
+      border-radius: 999px;
+      border: 1px solid var(--border);
+      background: var(--surface);
+      font-size: 12px;
+      font-weight: 600;
+      color: var(--fg-3);
+    }
+
+    .mode-tag.is-danger {
+      background: var(--err-bg);
+      border-color: var(--err-border);
+      color: var(--err);
+    }
+
+    .mode-desc {
+      margin: 0;
+      font-size: 14.5px;
+      line-height: 1.75;
+      color: var(--fg-2);
+    }
+
+    .tips-list {
+      margin: 0;
+      padding-left: 20px;
+      font-size: 14.5px;
+      line-height: 1.8;
+      color: var(--fg-2);
+    }
+
+    .tips-list li {
+      margin-bottom: 8px;
+    }
+
+    .tips-list li:last-child {
+      margin-bottom: 0;
+    }
+
+    .tips-list strong {
+      color: var(--fg);
+      font-weight: 600;
+    }
+
+    .done-box {
+      padding: 12px 4px 4px;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      text-align: center;
+      gap: 16px;
+    }
+
+    .done-badge {
+      width: 56px;
+      height: 56px;
+      border-radius: 16px;
+      background: var(--ok-bg);
+      border: 1px solid var(--ok-border);
+      color: var(--ok);
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+    }
+
+    .done-msg {
+      margin: 0;
+      max-width: 460px;
+      font-size: 15.5px;
+      line-height: 1.8;
+      color: var(--fg);
+    }
+
+    .actions-row {
+      display: flex;
+      align-items: center;
+      gap: 12px;
+      padding-top: 4px;
+      flex-wrap: wrap;
+    }
+
+    .actions-row.is-end {
+      justify-content: flex-end;
+    }
+
+    .actions-row.is-between {
+      justify-content: space-between;
+    }
+
+    .actions-row.is-center {
+      justify-content: center;
+      width: 100%;
+    }
+
+    .btn {
+      min-height: 44px;
+      padding: 0 22px;
+      border-radius: 10px;
+      font-family: inherit;
+      font-size: 15px;
+      font-weight: 600;
+      line-height: 1.2;
+      cursor: pointer;
+      text-decoration: none;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      transition: background-color 0.15s, border-color 0.15s, transform 0.08s, opacity 0.15s;
+    }
+
+    .btn:active {
+      transform: translateY(1px);
+    }
+
+    .btn:focus-visible {
+      outline: 2px solid var(--accent);
+      outline-offset: 2px;
+      box-shadow: 0 0 0 3px var(--accent-ring);
+    }
+
+    .btn:disabled {
+      opacity: 0.65;
+      cursor: wait;
+    }
+
+    .btn-primary {
+      border: 0;
+      background: var(--accent);
+      color: #ffffff;
+    }
+
+    .btn-primary:hover {
+      background: var(--accent-hover);
+    }
+
+    .btn-secondary {
+      border: 1px solid var(--border-strong);
+      background: var(--surface);
+      color: var(--fg-2);
+    }
+
+    .btn-secondary:hover {
+      background: var(--surface-hover);
+      color: var(--fg);
+    }
+
+    .card-footer {
+      padding: 0 26px 24px;
+    }
+
+    .notice-banner {
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      gap: 8px;
+      padding: 10px 16px;
+      border-radius: 10px;
+      border: 1px solid var(--border);
+      background: var(--surface-card);
+      color: var(--fg-3);
+      font-size: 13px;
+      font-weight: 500;
+      line-height: 1.5;
+      text-align: center;
+    }
+
+    @media (max-width: 560px) {
+      body {
+        padding: 18px 12px;
+      }
+
+      .card-head {
+        padding: 18px 18px 14px;
+      }
+
+      .card-body {
+        padding: 18px;
+      }
+
+      .card-footer {
+        padding: 0 18px 18px;
+      }
+
+      .actions-row.is-between,
+      .actions-row.is-end,
+      .actions-row.is-center {
+        flex-direction: column-reverse;
+        align-items: stretch;
+      }
+
+      .btn {
+        width: 100%;
+      }
+    }
+
+    @media (forced-colors: active) {
+      .card,
+      .alert-box,
+      .step-item,
+      .mode-card,
+      .mode-tag,
+      .done-badge,
+      .notice-banner,
+      .btn,
+      .theme-btn,
+      .version-badge {
+        border: 1px solid CanvasText;
+      }
+
+      .btn-primary {
+        border: 2px solid Highlight;
+      }
+    }
+  </style>
+</head>
+<body>
+  <main class="card" aria-labelledby="head-title">
+    <header class="card-head">
+      <div class="head-icon is-step1" id="head-icon" aria-hidden="true">
+        <svg id="icon-shield" viewBox="0 0 24 24" width="21" height="21" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+          <path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/>
+          <path d="M12 8v4"/>
+          <path d="M12 16h.01"/>
+        </svg>
+        <svg id="icon-book" hidden viewBox="0 0 24 24" width="21" height="21" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+          <path d="M2 3h6a4 4 0 0 1 4 4v14a3 3 0 0 0-3-3H2z"/>
+          <path d="M22 3h-6a4 4 0 0 0-4 4v14a3 3 0 0 1 3-3h7z"/>
+        </svg>
+        <svg id="icon-check" hidden viewBox="0 0 24 24" width="21" height="21" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
+          <path d="M20 6 9 17l-5-5"/>
+        </svg>
+      </div>
+      <div class="head-text">
+        <h1 class="head-title" id="head-title">免责声明与使用提醒</h1>
+        <p class="head-sub" id="head-sub">第 1/2 步 · 请先阅读并确认，再查看简明使用说明</p>
+      </div>
+      <div class="head-right">
+        <button type="button" class="theme-btn" id="btn-theme-toggle" aria-label="切换深色 / 浅色外观" aria-pressed="false" title="切换深色 / 浅色外观">
+          <svg class="icon-sun" viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <circle cx="12" cy="12" r="4"/>
+            <path d="M12 2v2"/>
+            <path d="M12 20v2"/>
+            <path d="m4.93 4.93 1.41 1.41"/>
+            <path d="m17.66 17.66 1.41 1.41"/>
+            <path d="M2 12h2"/>
+            <path d="M20 12h2"/>
+            <path d="m6.34 17.66-1.41 1.41"/>
+            <path d="m19.07 4.93-1.41 1.41"/>
+          </svg>
+          <svg class="icon-moon" viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <path d="M12 3a6 6 0 0 0 9 9 9 9 0 1 1-9-9Z"/>
+          </svg>
+        </button>
+        <span class="version-badge" id="version-badge">v3.5.11</span>
+      </div>
+    </header>
+
+    <div class="card-body">
+      <section class="step-view" id="step-disclaimer" aria-label="免责声明与使用提醒">
+        <p class="lead">本插件仅供个人学习辅助使用，严禁用于违反学校或课程规定的行为；使用产生的一切后果均由<strong>使用者本人承担</strong>。</p>
+
+        <section class="alert-box" aria-label="使用前请注意这 6 件事">
+          <h2 class="alert-title">
+            <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <path d="M10.29 3.86 1.82 18a2 2 0 0 0 1.71 3h16.94a2 2 0 0 0 1.71-3L13.71 3.86a2 2 0 0 0-3.42 0z"/>
+              <line x1="12" y1="9" x2="12" y2="13"/>
+              <line x1="12" y1="17" x2="12.01" y2="17"/>
+            </svg>
+            <span>使用前请注意这 6 件事</span>
+          </h2>
+          <ol class="alert-list">
+            <li><strong>仅对本学期课程任务完成实测适配</strong>：本扩展目前仅针对本学期 U 校园 <code>utalk2</code> 课程（进入具体小节后地址栏以 <code>https://ucontent.unipus.cn/_utalk2_default/pc.html</code> 开头且含 <code>#/course-v1:...</code> 与小节号 <code>u&lt;数字&gt;g&lt;数字&gt;</code>）的已知任务完成实测适配；其他课程模块（如读写课、新版 U 校园、考试页）或后续学期新增题型暂未适配，不保证兼容。</li>
+            <li><strong>别提交太快</strong>：短时间内连刷多个小节容易被平台判为异常，建议开启「拟人节奏」，同一小节间隔 10 分钟以上再重交。</li>
+            <li><strong>别全刷满分</strong>：每题长期都是 98–100 分不自然，平时适当换换音色和语速。</li>
+            <li><strong>老师能听回放录音</strong>：不要对没做过的新小节直接用「直接写分」，因为它不会生成人声，老师抽查听录音会<span class="risk-text">直接穿帮</span>。</li>
+            <li><strong>视频课程与自动跳过风险</strong>：视频课程默认提供「正常看 / 直接拖到底 / 跳过视频」三选一（连做默认停下交由你自选）；部分课程可能后台记录真实观看时长，请按课程要求谨慎选择。</li>
+            <li><strong>AI 智能解析、全托管与视觉截图提醒</strong>：AI 回答、通用新题型自适应填入（仅限题区子树无障碍采集与覆盖作答控件的最小题区裁剪用于视觉辅助，无明确题区容器时绝不回退整页 <code>document.body</code>，空截图亦可靠释放调试器；单图错误不误判为模型不支持视觉，仅在开启自动降级且模型明确不支持多模态时自动降级纯文本）与「全托管」自动提交均仅供参考，缺听力、保存失败、选项文本冲突或存在无文字题图等待核对项时将自动提醒并停在待核对（即使多页也不误翻页），重要测验请务必关闭全托管并人工复核；自定义接口的 API Key 仅存本机浏览器扩展隔离存储，请求仅发往你自行配置的接口地址。</li>
+          </ol>
+        </section>
+
+        <div class="actions-row is-end">
+          <button type="button" class="btn btn-primary" id="btn-ack">我已阅读并同意，查看使用说明 →</button>
+        </div>
+      </section>
+
+      <section class="step-view" id="step-guide" hidden aria-label="使用说明">
+        <section class="sec">
+          <h2 class="sec-title">三步就能用</h2>
+          <div class="steps-list">
+            <div class="step-item">
+              <span class="step-num">1</span>
+              <div class="step-txt">打开课程页面（416px 舒展侧栏默认使用 <strong>基础模式</strong> 保留 4 格口语评测栏；<strong>学习目标</strong> 自动消化跳过，<strong>视频课程</strong> 提供「正常看 / 直接拖到底 / 跳过视频」三选一；点顶部 <strong>基础模式 ⇄ AI 模式</strong> 切入 AI 模式后，顶部全页常驻「智能模式 / 全托管」双按钮并自动隐藏基础 4 格栏）。</div>
+            </div>
+            <div class="step-item">
+              <span class="step-num">2</span>
+              <div class="step-txt">口语跟读直接用默认的 <strong>智能 · 推荐</strong>（全完整句且自带原音自动抓原音，无原音或含挖空自动免录音；可在「参数」开启 <strong>拟人节奏</strong> 或「连做遇视频自动拖到底」）；AI 模式点「AI 配置」选服务商并填 API Key（DeepSeek 选 <code>deepseek-flash</code> 支持原生看图，问答页可一键开大肥鱼模式），系统按页面状态智能决定参考/填入/提交，也可按需确认开启「全托管」。</div>
+            </div>
+            <div class="step-item">
+              <span class="step-num">3</span>
+              <div class="step-txt">点首屏置顶主按钮等待自动完成（可勾选「自动跳下一题/节」，提交后结合网络回执与页面状态双证据核验，遇待核对项自动暂停拦截；配合「进度」二级页实时刷新与切节即时解锁），跟读提交后点每题右侧蓝色小喇叭即可听回放；顶部「左文右宠」舞台常驻伴读薇尔莉特挂件。</div>
+            </div>
+          </div>
+        </section>
+
+        <section class="sec">
+          <h2 class="sec-title">四种评测模式怎么选</h2>
+          <div class="mode-grid">
+            <article class="mode-card">
+              <div class="mode-card-head">
+                <strong class="mode-name">智能 · 推荐</strong>
+                <span class="mode-tag">自动切换</span>
+              </div>
+              <p class="mode-desc">自动按本节情况切换：全完整句且自带原音自动走「抓原音」，无原音或含挖空自动走「免录音」，绝不自动切直接写分。</p>
+            </article>
+            <article class="mode-card">
+              <div class="mode-card-head">
+                <strong class="mode-name">免录音</strong>
+                <span class="mode-tag">稳定通用</span>
+              </div>
+              <p class="mode-desc">不用自己开麦，自动读题、官方真实打分并上传清晰英文朗读，填空题也会自动查答案。</p>
+            </article>
+            <article class="mode-card">
+              <div class="mode-card-head">
+                <strong class="mode-name">抓原音</strong>
+                <span class="mode-tag">仅限有原音</span>
+              </div>
+              <p class="mode-desc">静音借用题目自带的真人原音去评测提交，回放就是原版真人发音（仅适用于自带原音的小节）。</p>
+            </article>
+            <article class="mode-card">
+              <div class="mode-card-head">
+                <strong class="mode-name">直接写分</strong>
+                <span class="mode-tag is-danger">不推荐</span>
+              </div>
+              <p class="mode-desc">跳过语音评测直接改分（仅支持口语跟读与自由口语问答，按目标分固定写入不浮动；切换时默认弹出风险确认窗，可勾选不再提醒），不会生成人声，仅适合已有正常录音后微调分数。</p>
+            </article>
+          </div>
+        </section>
+
+        <section class="sec">
+          <h2 class="sec-title">实用小提示</h2>
+          <ul class="tips-list">
+            <li><strong>低分重做红绿直读、多模态看图纠偏与精准直接写分（v3.5.11）</strong>：客观单选与选词填空交卷低分或停在低分复习页时，点「再做一次」前先提取页面标绿正解与标红错项——单页全题确认正解时 <strong>0 次调用 AI 直接修正拿满分</strong>；若接入多模态模型且仍需二次推理，会自动抓拍复习页判分截图一并传给模型看图纠错（纯文本或不支持视觉模型自动跳过/降级），同时强制拦截原样重复旧错组合。基础模式「直接写分」已取消 ±2 浮动、固定按目标分写入，并同时支持<strong>口语跟读与自由口语问答</strong>（客观/填空/简答由服务端判分，请在 AI 模式作答）。</li>
+            <li><strong>基础模式（默认）⇄ AI 模式与通用题型进阶引擎</strong>：基础模式保留 4 格口语评测栏（默认「智能」自动在抓原音/免录音间切换）；切入 <strong>AI 模式</strong> 后顶部全页常驻「智能模式 / 全托管」双按钮并自动隐藏基础 4 格栏（不随题型变化），覆盖 <strong>自由口语问答、客观单选、React-Select 下拉选择、选词填空、主观简答</strong> 与 <strong>通用题型进阶引擎</strong>（可见题面文本树 + 仅限题区子树的无障碍树采集 + 优先覆盖作答控件的最小题区 Set-of-Mark 截图与空截图可靠释放调试器、拒绝回退整页 <code>document.body</code>、区分单图载荷错误并严格遵守自动降级开关 + 可信 CDP 原子操作 + 最多 3 轮动态重扫与状态差异修正）。</li>
+            <li><strong>全模式连做规则与复合多页无提交按钮适配</strong>：「连做（自动跳下一题/节）」对<strong>基础模式 4 档</strong>与 <strong>AI 模式（智能模式 / 全托管）</strong>均有效：学习目标与纯展示页自动跳过；视频课程在基础模式与 AI 智能模式下默认暂停等你选择（可在「参数」开启自动拖到底），在 AI 全托管模式下自动拖到底继续；复合多页无提交按钮主观题（如 <code>1/2</code> 分屏简答题）填入前冻结草稿快照并比对本次新写入/变更状态，收到明确保存失败回执时即使多页也停在待核对不翻页，正常写入后精准点击外层翻页钮翻至下一页，手动点结果卡「仅填入本页」仅填不交不跳页（所有提交与连做统一走底部主按钮），遇待核对项或达安全节数上限自动暂停。</li>
+            <li><strong>精确提取、请求身份冻结、纠错合并与提交快照核对</strong>：提交确认严格基于操作前后快照比对（后台回执剔除只读 GET 200 仅认写方法、旧草稿无保存回执不误报「平台已保存」、点击前已有旧分数不确认本次提交）；AI 请求冻结发起时身份快照（小节 / 分页控件页码 / 题面指纹）统一去重、回写与返回校验，防第 1 页延迟回复覆盖第 2 页及同页换题复用在途请求；自动纠错按题号合并两轮各自有效答案，前后端共享逐题校验映射并拦截 <code>A. Green</code> 与页面 <code>A. Blue</code> 矛盾的选项附带文本；材料状态统一区分 <code>complete / heading_only / missing</code>，缺听力或无文字题图统一在结果卡提醒并拦停自动提交。</li>
+            <li><strong>DeepSeek 智能识别、对话模式选择、原子持久化与密钥掩码</strong>：AI 问答页输入区底部提供「助教模式 / 大肥鱼模式 ▾」下拉菜单，可在标准英语助教与 DeepSeek 专属「大肥鱼模式」（仅发纯净人设、与助教提示词彻底隔离且按模式隔离历史上下文）之间自由切换（非 DeepSeek 时保持助教模式）；运行日志（最多 2000 条）与 AI 对话（最多 1000 条）及 AI 配置均升级为<strong>单条带版本原子持久记录</strong>（归档结合单调操作序号防冷读交错清空复活且清空失败不误清内存）；AI 设置页读完版本前锁定保存/清空并默认仅回显密钥掩码（不回填明文），保存、清空及复用密钥测连均校验 <code>expectedRevision</code>。</li>
+            <li><strong>学习目标、视频课程与弹窗自动适配</strong>：自动安静关闭「本单元学习时间 / 是否必修」弹窗；「学习目标」页自动消化跳过；「视频课程」页提供「正常看 / 直接拖到底 / 跳过视频」三选一按钮，并在「参数」提供「连做遇视频自动拖到底」开关（默认关闭）。</li>
+            <li><strong>课程进度实时刷新、核实时间戳与直达待做</strong>：打开底部「进度」自动刷新、切节即时解除当前节「待解锁」并补刷前后节、交卷与视频完结自动探测解锁后续评分节、全量扫描每 4 节流式实时渲染、切回前台自动增量同步；每节独立记录核实时间（<code>lastVerifiedAt</code>），请求失败或响应缺分时保留旧分供查看并标「上次记录 · 待核实」，不伪造更新核实时间。</li>
+            <li><strong>双层 AI 高命中缓存与服务端 Prompt Cache 说明</strong>：AI 解析结果本地使用 <strong>localStorage 7 天 / 160 条持久缓存</strong>（优先拦截同题复访，不发请求）+ 并发在途去重；后台采用 Prefix-First 优化并兼容提取多厂商 <code>usage</code> 缓存字段。发往服务端的单轮新题 System Prompt 约 120–832 tokens，而 OpenAI / Gemini / 通义千问 / Claude / 智谱 / 豆包等自动前缀缓存门槛多为 1024–4096 tokens（Claude 还需显式 <code>cache_control</code>），短题单轮显示「服务端缓存命中 0%」属厂商机制；DeepSeek（64 token 门槛）如经中转站轮询上游也可能为 0%。口语单题断点缓存（6 小时有效）与试听语音同样支持本地复用。</li>
+            <li><strong>416px 舒展面板与薇尔莉特伴读挂件</strong>：顶部「左文右宠」专属留白舞台常驻伴读薇尔莉特，采用 <strong>HiDPI Canvas 超清绘制</strong>并随面板拖拽宽度实时等比缩放，水平居中对齐舞台内容区；支持舞台散步自动回中、拖出变身独立自由桌宠（拖拽移动时按左右方向与自然步频限速 <code>120ms/帧</code> 播放行走动作，停顿超 <code>200ms</code> 或松手自动回正待机，拖近舞台磁吸回家）、8 档整数滚轮缩放（96×104～288×312，默认 1:1 原画 192×208）、3 分组 15 项右键菜单、7 大静音彩蛋、<strong>60 封可收集翻阅来信</strong>与 <strong>270 条洗牌袋不重样台词</strong>，可在「参数」或右键随时开关关闭。</li>
+            <li><strong>跨页外观同步、一体化主面板与五合一二级专页</strong>：顶栏太阳/月亮按钮一键切换深/浅色外观（与悬浮面板、AI 配置页实时同步）；主画布采用一体化滚轮布局并常驻<strong>双层实时进度条</strong>（当前题数/连做计数、已耗时/倒计时 + 本课整体完成率）；「参数 / 进度 / 日志 / 问答 / AI 配置」均收纳至全高二级页面（AI 配置保存后自动原路跳回），清理数据、清空日志、清空对话与清空密钥均配备原生二次确认弹窗。</li>
+            <li><strong>容错与重试冗余 &amp; 安全防风控守护</strong>：「参数」页提供 AI 接口失败自动重试（0–3 次）、视觉/解析自动降级与提交前二次校验重跑，以及连做节间随机停顿与单次连做最大上限保护（达上限自动暂停防风控）；运行时切去其他网页也能继续，点右上角 × 隐藏后点扩展图标即可重新打开。</li>
+          </ul>
+        </section>
+
+        <section class="sec">
+          <h2 class="sec-title">实现原理与平台机制说明</h2>
+          <div class="alert-box">
+            <ol class="alert-list">
+              <li><strong>打分分不清是不是麦克风录的</strong>：语音评分只看发过去的音频，辨认不出是人对着麦刚读的，还是电脑朗读或题目自带原音，直接送去打分就能拿官方高分。</li>
+              <li><strong>后台盲信网页报上来的分数和录音</strong>：点提交时平台直接照单收下网页发来的分数和音频链接，不会重新核对两者对不对得上（这也是「直接写分」能生效的原因）。</li>
+              <li><strong>录音上传和打分是分开的</strong>：音频先传到平台云盘换链接、再填进提交记录，平台不校验上传的录音和拿去打分的是不是同一段。</li>
+              <li><strong>交 0 分就能看标准答案，且不覆盖高分</strong>：有些题句子中间挖了横线空（比如「It just ______ (太深奥)」），如果这一节从来没提交过，标准答案和答案原音会被锁住。但只要交一次就能解锁复习页，且成绩只记历史最高分——插件会先自动空交一次 0 分把答案读出来，再点「再做一次」交高分覆盖掉（0 分不会拉低成绩）。</li>
+            </ol>
+          </div>
+        </section>
+
+        <div class="actions-row is-between">
+          <button type="button" class="btn btn-secondary" id="btn-back">← 返回免责声明</button>
+          <button type="button" class="btn btn-primary" id="btn-done">知道了，开始使用</button>
+        </div>
+      </section>
+
+      <section class="step-view" id="step-done" hidden aria-label="设置完成">
+        <div class="done-box">
+          <div class="done-badge" aria-hidden="true">
+            <svg viewBox="0 0 24 24" width="28" height="28" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round">
+              <path d="M20 6 9 17l-5-5"/>
+            </svg>
+          </div>
+          <p class="done-msg">设置完成！现在回到 Unipus 练一练页面刷新即可使用，下次不会再重复弹出。</p>
+          <div class="actions-row is-center">
+            <a class="btn btn-primary" href="https://utalk.unipus.cn/v2/pc/login" target="_blank" rel="noopener noreferrer">前往外研社 Unipus</a>
+            <button type="button" class="btn btn-secondary" id="btn-review-guide">查看使用说明</button>
+            <button type="button" class="btn btn-secondary" id="btn-review-disclaimer">查看免责声明</button>
+            <button type="button" class="btn btn-secondary" id="btn-close">关闭本页</button>
+          </div>
+        </div>
+      </section>
+    </div>
+
+    <footer class="card-footer">
+      <div class="notice-banner" role="note">
+        <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <circle cx="12" cy="12" r="10"/>
+          <line x1="12" y1="8" x2="12" y2="12"/>
+          <line x1="12" y1="16" x2="12.01" y2="16"/>
+        </svg>
+        <span>仅供个人学习辅助 · 请遵守课程与平台规范</span>
+      </div>
+    </footer>
+  </main>
+
+  <script src="onboarding.js"></script>
+</body>
+</html>
