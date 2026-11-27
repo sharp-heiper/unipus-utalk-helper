@@ -1,4 +1,4 @@
-/* Unipus 练一练助手 v3.5.11
+/* Unipus 练一练助手 v3.5.12
  * 支持经典/挖空跟读智能自动切换、免录音（Edge TTS + 声学指纹去重 + 低分重测 + 自然漂移 + 自动空交解锁填空）、抓原音、直接写分四大模式；
  * 支持全量题型精准识别与防呆保护（纯精听页禁用提交），4 类 AI 辅助题型 3 档作答模式、AI 模式自由对话答疑、四层高命中缓存与只读课程进度扫描导航。
  */
@@ -1280,20 +1280,43 @@
     { id: 'en-US-EricNeural', name: 'Eric 埃里克 · 男', group: '美音' },
     { id: 'en-US-RogerNeural', name: 'Roger 罗杰 · 男', group: '美音' },
     { id: 'en-US-SteffanNeural', name: 'Steffan 斯特凡 · 男', group: '美音' },
-    { id: 'en-AU-NatashaNeural', name: 'Natasha 娜塔莎 · 澳·女', group: '其它口音' },
-    { id: 'en-AU-WilliamNeural', name: 'William 威廉 · 澳·男', group: '其它口音' },
-    { id: 'en-CA-ClaraNeural', name: 'Clara 克拉拉 · 加·女', group: '其它口音' },
-    { id: 'en-CA-LiamNeural', name: 'Liam 利亚姆 · 加·男', group: '其它口音' },
-    { id: 'en-IE-EmilyNeural', name: 'Emily 艾米丽 · 爱·女', group: '其它口音' },
-    { id: 'en-IE-ConnorNeural', name: 'Connor 康纳 · 爱·男', group: '其它口音' },
-    { id: 'en-IN-NeerjaNeural', name: 'Neerja 妮尔佳 · 印·女', group: '其它口音' },
-    { id: 'en-IN-PrabhatNeural', name: 'Prabhat 帕尔巴特 · 印·男', group: '其它口音' },
-    { id: 'en-NZ-MitchellNeural', name: 'Mitchell 米切尔 · 新·男', group: '其它口音' },
-    { id: 'en-ZA-LukeNeural', name: 'Luke 卢克 · 南非·男', group: '其它口音' }
+    { id: 'en-US-AvaMultilingualNeural', name: 'Ava 多语 · 女', group: '美音' },
+    { id: 'en-US-EmmaMultilingualNeural', name: 'Emma 多语 · 女', group: '美音' },
+    { id: 'en-US-AndrewMultilingualNeural', name: 'Andrew 多语 · 男', group: '美音' },
+    { id: 'en-US-BrianMultilingualNeural', name: 'Brian 多语 · 男', group: '美音' },
+    { id: 'en-AU-NatashaNeural', name: 'Natasha 娜塔莎 · 女', group: '澳大利亚' },
+    { id: 'en-AU-WilliamMultilingualNeural', name: 'William 威廉 · 男', group: '澳大利亚' },
+    { id: 'en-CA-ClaraNeural', name: 'Clara 克拉拉 · 女', group: '加拿大' },
+    { id: 'en-CA-LiamNeural', name: 'Liam 利亚姆 · 男', group: '加拿大' },
+    { id: 'en-NZ-MollyNeural', name: 'Molly 莫莉 · 女', group: '新西兰' },
+    { id: 'en-NZ-MitchellNeural', name: 'Mitchell 米切尔 · 男', group: '新西兰' },
+    { id: 'en-IE-EmilyNeural', name: 'Emily 艾米丽 · 女', group: '爱尔兰' },
+    { id: 'en-IE-ConnorNeural', name: 'Connor 康纳 · 男', group: '爱尔兰' },
+    { id: 'en-SG-LunaNeural', name: 'Luna 露娜 · 女', group: '新加坡' },
+    { id: 'en-SG-WayneNeural', name: 'Wayne 韦恩 · 男', group: '新加坡' },
+    { id: 'en-HK-YanNeural', name: 'Yan 燕 · 女', group: '中国香港' },
+    { id: 'en-HK-SamNeural', name: 'Sam 山姆 · 男', group: '中国香港' },
+    { id: 'en-IN-NeerjaNeural', name: 'Neerja 妮尔佳 · 女', group: '印度' },
+    { id: 'en-IN-NeerjaExpressiveNeural', name: 'Neerja 表现力 · 女', group: '印度' },
+    { id: 'en-IN-PrabhatNeural', name: 'Prabhat 帕尔巴特 · 男', group: '印度' },
+    { id: 'en-PH-RosaNeural', name: 'Rosa 罗莎 · 女', group: '菲律宾' },
+    { id: 'en-PH-JamesNeural', name: 'James 詹姆斯 · 男', group: '菲律宾' },
+    { id: 'en-ZA-LeahNeural', name: 'Leah 莉亚 · 女', group: '南非' },
+    { id: 'en-ZA-LukeNeural', name: 'Luke 卢克 · 男', group: '南非' },
+    { id: 'en-KE-AsiliaNeural', name: 'Asilia 阿西莉亚 · 女', group: '肯尼亚' },
+    { id: 'en-KE-ChilembaNeural', name: 'Chilemba 奇伦巴 · 男', group: '肯尼亚' },
+    { id: 'en-NG-EzinneNeural', name: 'Ezinne 埃津内 · 女', group: '尼日利亚' },
+    { id: 'en-NG-AbeoNeural', name: 'Abeo 阿贝奥 · 男', group: '尼日利亚' },
+    { id: 'en-TZ-ImaniNeural', name: 'Imani 伊玛尼 · 女', group: '坦桑尼亚' },
+    { id: 'en-TZ-ElimuNeural', name: 'Elimu 埃利穆 · 男', group: '坦桑尼亚' }
   ];
   const RATES = ['-15%', '-10%', '-5%', '+0%', '+5%', '+10%', '+15%'];
   const PITCHES = ['-8Hz', '-4Hz', '+0Hz', '+4Hz', '+8Hz'];
-  function voiceGet() { return localStorage.getItem('unipusHelperVoice') || 'en-GB-SoniaNeural'; }
+  function voiceGet() {
+    const saved = localStorage.getItem('unipusHelperVoice') || 'en-GB-SoniaNeural';
+    if (saved === 'en-AU-WilliamNeural') return 'en-AU-WilliamMultilingualNeural';
+    return saved;
+  }
   function voiceSet(v) { localStorage.setItem('unipusHelperVoice', v); }
   function rateGet() { return localStorage.getItem('unipusHelperRate') || '+0%'; }
   function pitchGet() { return localStorage.getItem('unipusHelperPitch') || '+0Hz'; }
@@ -12897,7 +12920,7 @@
     titleEl.textContent = '练一练助手';
     const subEl = document.createElement('span');
     subEl.className = 'uh-sub';
-    let extVer = '3.5.11';
+    let extVer = '3.5.12';
     try {
       const mf = chrome && chrome.runtime && typeof chrome.runtime.getManifest === 'function' ? chrome.runtime.getManifest() : null;
       if (mf && mf.version) extVer = mf.version;
@@ -16097,6 +16120,7 @@
       '<section class="uh-modal-sec">',
       '  <div class="uh-modal-sec-title">实用小提示</div>',
       '  <ul class="uh-tips-list">',
+      '    <li><b>v3.5.12 低分门禁加固与全 14 英语地区 47 音色</b>：口语评测重评达上限后若整节均分仍低于设定阈值，写入页面作答但暂停提交并中止连做（点击低分方格单题重测高分后会即时写回待交状态；单题低但均分达标正常提交），同步修复小数分四舍五入漏判、低于阈值缓存复用、AI 客观题延迟出分与重做同分漏检，并补全 Edge TTS 全 14 个英语地区共 47 种音色（重评全部保持同国家换音色）。</li>',
       '    <li><b>v3.5.11 红绿纠偏防重复、去浮动与自由口语直接写分</b>：客观选择与选词填空低分重做前自动提取复习页标绿正解与标红错项（全正解免调 AI 直接重交拿 100 分，无红绿仅总分时禁止原样重复；接入多模态模型时在点「再做一次」前自动抓拍复习页判分截图辅助看图纠错，纯文本或不支持视觉模型自动跳过/降级）；基础模式「直接写分」取消 ±2 浮动并固定按目标分写入，同时新增支持「自由口语问答（<code>speaking_open</code>）」。</li>',
       '    <li><b>v3.5.10 进度漏项与交卷容错修复</b>：从未点开的新小节（服务端返回 <code>state: null</code>）正确识别为「未做」并纳入待做与连做队列；后台增量同步遇到未做小节时清除旧缓存残留 <code>0</code> 分；已做完课节在页面含直指 <code>/p_1</code> 链接时仍优先经 <code>__main</code> 打开历史最高分复习页；二次「确定」交卷确认框不再误把网络报错框的「确定」识别为自身，且确认框消失后自动解除状态锁；无提交按钮的即时保存题型完成后自动刷新本节与后续节解锁进度；过滤输入框键入与悬停/点击过渡类名变更以减少 AI 模式无谓重扫。</li>',
       '    <li><b>v3.5.9 最高分识别与复习入口修正</b>：课程进度扫描按平台计分策略优先读取 <code>record_grade</code> / <code>first_pass</code> 等历史最高分，避免某次重做或未交卷 `0` 分盖掉高分；区分仅点开未交卷（<code>pass=0</code> 无交卷时间戳）与真实 0 分；已做常规课节优先经 <code>__main</code> 跳往带分数的复习页。</li>',
@@ -17231,20 +17255,18 @@
       if (VOICES[i].id === curVoice) { curGroup = VOICES[i].group; break; }
     }
     let altVoice = 'en-GB-SoniaNeural';
-    if (curGroup === '英音' || curGroup === '美音') {
-      const peers = VOICES.filter(function (v) {
-        return v.group === curGroup && v.id !== curVoice && !/女童|男童/.test(v.name);
-      });
-      if (peers.length) {
-        if (curVoice === 'en-GB-SoniaNeural') {
-          const pref = peers.filter(function (v) { return v.id === 'en-GB-LibbyNeural' || v.id === 'en-GB-RyanNeural'; });
-          const pool = pref.length ? pref : peers;
-          altVoice = pool[Math.floor(Math.random() * pool.length)].id;
-        } else if (curGroup === '英音') {
-          altVoice = 'en-GB-SoniaNeural';
-        } else {
-          altVoice = peers[Math.floor(Math.random() * peers.length)].id;
-        }
+    const peers = curGroup ? VOICES.filter(function (v) {
+      return v.group === curGroup && v.id !== curVoice && !/女童|男童/.test(v.name);
+    }) : [];
+    if (peers.length) {
+      if (curVoice === 'en-GB-SoniaNeural') {
+        const pref = peers.filter(function (v) { return v.id === 'en-GB-LibbyNeural' || v.id === 'en-GB-RyanNeural'; });
+        const pool = pref.length ? pref : peers;
+        altVoice = pool[Math.floor(Math.random() * pool.length)].id;
+      } else if (curGroup === '英音') {
+        altVoice = 'en-GB-SoniaNeural';
+      } else {
+        altVoice = peers[Math.floor(Math.random() * peers.length)].id;
       }
     } else if (curVoice === 'en-GB-SoniaNeural') {
       altVoice = 'en-GB-LibbyNeural';
@@ -24012,7 +24034,7 @@
       const inj = await evalAndInjectSpeakingOpenPage(script, Math.max(0, pageNum - 1));
       markMultiPageStepCompleted(pageNum);
       toast('自由口语第 ' + pageNum + ' 页已合成评测并写入：' + inj.ev.total + ' 分', true);
-      return { ok: true, kind: kind };
+      return { ok: true, kind: kind, score: Number(inj && inj.ev && inj.ev.total) };
     }
 
     if (kind === 'short_answer' || kind === 'objective_choice' || kind === 'banked_cloze' || kind === 'generic_exercise') {
@@ -24124,6 +24146,9 @@
         if (!stepRes || !stepRes.ok) {
           return false;
         }
+        if (mpOpts && Array.isArray(mpOpts.scoreCollector) && isFinite(Number(stepRes.score))) {
+          mpOpts.scoreCollector.push(Number(stepRes.score));
+        }
       }
 
       setStep('返回第 ' + targetSubmitPage + '/' + total + ' 页准备提交…', 88);
@@ -24174,9 +24199,9 @@
 
     const retryMinOpen = retryMinGet();
     const maxRetryOpen = retryMaxCountGet();
-    if (retryMinOpen > 0 && ev && Math.round(ev.total) < retryMinOpen && !aborted) {
+    if (retryMinOpen > 0 && ev && (Number(ev.total) || 0) < retryMinOpen && !aborted) {
       let curProf = profile;
-      for (let rt = 1; rt <= maxRetryOpen && Math.round(ev.total) < retryMinOpen && !aborted; rt++) {
+      for (let rt = 1; rt <= maxRetryOpen && (Number(ev.total) || 0) < retryMinOpen && !aborted; rt++) {
         const prevSc = Math.round(ev.total);
         curProf = pickRetryVoiceProfile(curProf);
         try {
@@ -24304,6 +24329,10 @@
       const totalPages0 = pm0 ? Math.max(1, Number(pm0[2])) : 1;
       const firstRes = await evalAndInjectSpeakingOpenPage(finalScript, startPageIdx);
       markMultiPageStepCompleted(startPageIdx + 1);
+      const openScores = [];
+      if (firstRes && firstRes.ev && isFinite(Number(firstRes.ev.total))) {
+        openScores.push(Number(firstRes.ev.total));
+      }
       toast('自由口语当前页已合成评测并写入：' + firstRes.ev.total + ' 分', true);
 
       if (!doSubmit) {
@@ -24311,8 +24340,25 @@
         return true;
       }
 
+      const checkOpenLowScoreBeforeSubmit = function () {
+        const openRetryMin = retryMinGet();
+        if (!(openRetryMin > 0 && openScores.length)) return true;
+        const openAvg = openScores.reduce(function (a, b) { return a + b; }, 0) / openScores.length;
+        if (openAvg < openRetryMin) {
+          const lowOpenMsg = '自由口语评测均分 ' + openAvg.toFixed(1) + ' 分低于阈值 ' + openRetryMin + ' 分（已达重评上限），已写入页面但暂停提交，可调整讲稿后重试或手动提交';
+          logEvent(lowOpenMsg, 'warn');
+          setStep('低分暂停提交（' + openAvg.toFixed(1) + ' 分）', 92);
+          toast(lowOpenMsg, true);
+          if (continuousRunActive) {
+            stopContinuousRun('自由口语均分 ' + openAvg.toFixed(1) + ' 分低于阈值 ' + openRetryMin + ' 分，连续作答已暂停（已完成 ' + continuousCompletedCount + ' 节）', 'warn');
+          }
+          return false;
+        }
+        return true;
+      };
+
       if (startPageIdx > 0) {
-        if (!(await ensureMultiPagePrevPagesCompleted(startPageIdx, totalPages0))) {
+        if (!(await ensureMultiPagePrevPagesCompleted(startPageIdx, totalPages0, { scoreCollector: openScores }))) {
           return false;
         }
       }
@@ -24323,6 +24369,7 @@
         if (aborted) { setStep('已中止', null); return false; }
         const sbtn = findSubmit();
         if (sbtn) {
+          if (!checkOpenLowScoreBeforeSubmit()) return false;
           return await submitAiPage(sbtn, detectPageProfile().pageKind || 'speaking_open', {
             preDraftSnap: spkPreDraftSnap,
             skipPrevMultiPageCheck: true
@@ -24351,10 +24398,14 @@
         if (!hopDone || !hopDone.ok) {
           return false;
         }
+        if (isFinite(Number(hopDone.score))) {
+          openScores.push(Number(hopDone.score));
+        }
       }
 
       const finalSubmit = findSubmit();
       if (finalSubmit) {
+        if (!checkOpenLowScoreBeforeSubmit()) return false;
         return await submitAiPage(finalSubmit, detectPageProfile().pageKind || 'speaking_open', {
           preDraftSnap: spkPreDraftSnap,
           skipPrevMultiPageCheck: true
@@ -25446,9 +25497,19 @@
     const isAutoGradedAiKind = pageKind === 'objective_choice' || pageKind === 'banked_cloze' || pageKind === 'generic_exercise';
     const effLowMin = isAutoGradedAiKind ? retryMinGet() : 0;
     let result = readResult();
-    // 低分或成绩冲突时，给提交后的成绩栏一次更新机会，再决定是否重做。
-    for (let i = 0; i < 5 && effLowMin > 0 && receiptStatus !== 'err' && !detectedSubmitAlert
-      && result && (result.scoreConflict || (isNewCurrentScore(result.score, preDomSnap.score) && result.score < effLowMin)); i++) {
+    // 低分、成绩冲突或已确认交卷但分数栏尚未渲染时，给提交后的成绩栏一次更新机会，再决定是否重做。
+    const hasSubmitConfirmSignalNow = function () {
+      return receiptStatus === 'ok'
+        || hasEnteredSubmitReview(preDomSnap)
+        || (!preDomSnap.hasAgain && !!findExerciseRedo())
+        || (!preDomSnap.hasDetail && (!!findDetailBtn() || sawNewDetailDuringSubmit));
+    };
+    for (let i = 0; i < 5 && effLowMin > 0 && receiptStatus !== 'err' && !detectedSubmitAlert; i++) {
+      const curSc = result ? result.score : null;
+      const needWaitConflict = !!(result && result.scoreConflict);
+      const needWaitLow = curSc !== null && curSc < effLowMin && (isNewCurrentScore(curSc, preDomSnap.score) || hasSubmitConfirmSignalNow());
+      const needWaitPendingScore = curSc === null && hasSubmitConfirmSignalNow();
+      if (!needWaitConflict && !needWaitLow && !needWaitPendingScore) break;
       await sleep(400);
       if (aborted || curSecKey() !== origSecKey) {
         setStep(aborted ? '已中止' : '页面已切换 · 已取消提交确认', null);
@@ -25489,7 +25550,9 @@
       });
     }
     // 提交后客观/自动判分题低分重做门禁（受 retryMaxCountGet() 硬上限保护，防死循环）
-    if (isAutoGradedAiKind && newResult) {
+    // 兼容「重做后再次获得相同低分」（例如 preDomSnap.score 与新提交 score 同为 89，但已通过复习态/回执确认本次提交）
+    const scoreConfirmedForLowGate = newResult || (score !== null && (enteredReview || newAgainOrDetail || receiptStatus === 'ok'));
+    if (isAutoGradedAiKind && scoreConfirmedForLowGate) {
       if (effLowMin > 0 && score < effLowMin) {
         const curSecNow = curSecKey();
         const redoKey = buildContinuousVisitKey(curSecNow) || curSecNow || 'cur';
@@ -27355,6 +27418,55 @@
       await sleep(250);
     }
 
+    // 4.8 提交前整节均分低分门禁（仅针对免录音/抓原音；直接写分不拦截）：
+    // 单题已按上限重评仍导致整节均分低于设定阈值时，保留已写入作答与单题缓存，暂停不自动提交。
+    const preSubRetryMin = (mode === 'synthapi' || mode === 'clio') ? retryMinGet() : 0;
+    if (preSubRetryMin > 0) {
+      let preQ = 0;
+      let preSum = 0;
+      const preTexts = [];
+      const preResults = [];
+      const preUrls = [];
+      for (let bi = 0; bi < orderedBatches.length; bi++) {
+        const b = orderedBatches[bi];
+        if (!b || !Array.isArray(b.results)) continue;
+        for (let qi = 0; qi < b.results.length; qi++) {
+          const r = b.results[qi];
+          if (!r) continue;
+          preQ++;
+          preSum += Number(r.total) || 0;
+          preResults.push(r);
+          preTexts.push((b.texts && b.texts[qi]) || '');
+          preUrls.push((b.audioUrls && b.audioUrls[qi]) || '');
+        }
+      }
+      const preAvg = preQ > 0 ? (preSum / preQ) : 0;
+      if (preQ > 0 && preAvg < preSubRetryMin) {
+        const lowAvgMsg = '本节评测均分 ' + preAvg.toFixed(1) + ' 分低于阈值 ' + preSubRetryMin + ' 分（已达单题重评上限），已写入页面作答但暂停提交，可点击低分方格单题重测或手动提交';
+        lastRunSnapshot = {
+          secKey: curSecKey(),
+          mode: mode,
+          n: preResults.length || preQ,
+          texts: preTexts,
+          results: preResults,
+          audioUrls: preUrls,
+          pageBatches: orderedBatches,
+          meta: orderedBatches[0] ? orderedBatches[0].meta : (firstBatch ? firstBatch.meta : null),
+          submitted: false
+        };
+        try { chrome.runtime.sendMessage({ type: 'CDP_DETACH' }, function () { void chrome.runtime.lastError; }); } catch (eD) { /* ignore */ }
+        refreshProfileBar();
+        syncPostBar();
+        logEvent(lowAvgMsg, 'warn');
+        setStep('均分低于阈值 · 已暂停提交（' + preAvg.toFixed(1) + ' 分）', 92);
+        toast(lowAvgMsg, true);
+        if (continuousRunActive) {
+          stopContinuousRun('口语均分 ' + preAvg.toFixed(1) + ' 分低于阈值 ' + preSubRetryMin + ' 分，连续作答已暂停（已完成 ' + continuousCompletedCount + ' 节）', 'warn');
+        }
+        return false;
+      }
+    }
+
     // 5. 跟读末页提交 -> 进入详细结果 -> 全分页批次补写 -> 画面真分核验 -> 同组收尾与连做接力
     if (!(await submitAndEnterDetail(sbtn))) return false;
     if (aborted || !isSameGroup()) {
@@ -27733,7 +27845,8 @@
       }
       setScoreCell(idx, sc >= 80 ? 'ok' : 'warn', sc, '第 ' + (idx + 1) + ' 题：' + sc + ' 分');
       let injNote = '';
-      if (snap && snap.submitted && snap.results.length === snap.n && snap.results.every(Boolean)) {
+      const inAnsNow = !isReviewState() && !isInReviewPage();
+      if (snap && (snap.submitted || inAnsNow) && snap.results.length === snap.n && snap.results.every(Boolean)) {
         const curList = items();
         for (let k = 0; k < snap.n; k++) {
           const qTxt = (snap.texts && snap.texts[k]) ||
@@ -27767,11 +27880,20 @@
             } catch (e) { /* ignore */ }
           }
         }
+        if (!snap.meta) {
+          snap.meta = await probeReactMeta(snap.n);
+        }
         const okInj = await injectAnswers(snap.results, snap.audioUrls, snap.meta);
         try { chrome.runtime.sendMessage({ type: 'CDP_DETACH' }, function () { void chrome.runtime.lastError; }); } catch (e) { /* ignore */ }
-        injNote = okInj
-          ? '，已更新页面显示（同步服务端成绩请再点一次「一键提交」利用缓存提交）'
-          : '，页面补写未生效（重测结果已进缓存）';
+        if (snap.submitted) {
+          injNote = okInj
+            ? '，已更新页面显示（同步服务端成绩请再点一次「一键提交」利用缓存提交）'
+            : '，页面补写未生效（重测结果已进缓存）';
+        } else {
+          injNote = okInj
+            ? '，已同步更新页面待交作答（可直接手动提交或点「一键提交」）'
+            : '，页面写入未生效（重测结果已进缓存，请点「一键提交」）';
+        }
       }
       toast('第 ' + (idx + 1) + ' 题重测完成：' + r.total + ' 分（' + synthRes.tag + injNote + '）', true);
     } catch (e) {
@@ -28055,7 +28177,8 @@
           continue;
         }
         const sig = qSignature(texts[i], 'synthapi', runProfile);
-        const cItem = findQCacheItem(qCache, i, sig, false);
+        const cItemRaw = findQCacheItem(qCache, i, sig, false);
+        const cItem = (cItemRaw && !(retryMin > 0 && cItemRaw.result && (Number(cItemRaw.result.total) || 0) < retryMin)) ? cItemRaw : null;
         if (cItem) {
           results.push(cItem.result);
           audioUrls.push(cItem.audioUrl);
@@ -28086,9 +28209,9 @@
           }
           let r = await evalPcmWithRetry(synthRes.pcm, texts[i], userId, cfgRef, i + 1);
           const maxSynthRetries = retryMaxCountGet();
-          if (retryMin > 0 && Math.round(r.total) < retryMin && !aborted) {
+          if (retryMin > 0 && (Number(r.total) || 0) < retryMin && !aborted) {
             let curAltProf = runProfile;
-            for (let rt = 1; rt <= maxSynthRetries && Math.round(r.total) < retryMin && !aborted; rt++) {
+            for (let rt = 1; rt <= maxSynthRetries && (Number(r.total) || 0) < retryMin && !aborted; rt++) {
               const prevBestSc = Math.round(r.total);
               curAltProf = pickRetryVoiceProfile(curAltProf);
               try {
@@ -28740,6 +28863,7 @@
 
       const results = [];
       const audioUrls = [];
+      const origRetryMin = retryMinGet();
       let allCachedReady = false;
       if (!alreadyReview && !isReviewState()) {
         allCachedReady = true;
@@ -28747,6 +28871,7 @@
           const cItem = qCache[String(i)];
           const cSig = cItem ? String(cItem.sig || '') : '';
           if (!cItem || !cItem.result || (!cItem.audioUrl && !allowEmptyCacheUrl)
+              || (origRetryMin > 0 && (Number(cItem.result.total) || 0) < origRetryMin)
               || cSig.length < cacheSuffix.length || cSig.slice(-cacheSuffix.length) !== cacheSuffix) {
             allCachedReady = false;
             break;
@@ -28788,7 +28913,6 @@
 
         const oid = await getOpenId();
         const doHum = humanizeGet();
-        const origRetryMin = retryMinGet();
         const maxOrigRetries = retryMaxCountGet();
         const reactPristineTexts = await readCleanReactSpeakingTexts(n);
         let cfg = null;
@@ -28805,7 +28929,8 @@
           const rawText = pristineText || domText;
           if (rawText) runSnap.texts[i] = rawText;
           const sig = rawText ? qSignature(rawText, 'clio') : '';
-          const cItem = sig ? findQCacheItem(qCache, i, sig, allowEmptyCacheUrl) : null;
+          const cItemRaw = sig ? findQCacheItem(qCache, i, sig, allowEmptyCacheUrl) : null;
+          const cItem = (cItemRaw && !(origRetryMin > 0 && cItemRaw.result && (Number(cItemRaw.result.total) || 0) < origRetryMin)) ? cItemRaw : null;
           if (cItem) {
             results.push(cItem.result);
             audioUrls.push(cItem.audioUrl || '');
@@ -28933,8 +29058,8 @@
                 await sleep(800);
               }
             }
-            if (origRetryMin > 0 && r && Math.round(r.total) < origRetryMin && !aborted) {
-              for (let rt = 1; rt <= maxOrigRetries && Math.round(r.total) < origRetryMin && !aborted; rt++) {
+            if (origRetryMin > 0 && r && (Number(r.total) || 0) < origRetryMin && !aborted) {
+              for (let rt = 1; rt <= maxOrigRetries && (Number(r.total) || 0) < origRetryMin && !aborted; rt++) {
                 const prevBestSc = Math.round(r.total);
                 try {
                   const altDec = await decodeAndHumanize16k(audioBytes, true);

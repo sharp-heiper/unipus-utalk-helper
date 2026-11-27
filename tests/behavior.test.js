@@ -747,7 +747,7 @@ function loadBackgroundSandbox(opts) {
     runtime: {
       id: 'ext-test-id',
       lastError: null,
-      getManifest: () => ({ version: '3.5.11' }),
+      getManifest: () => ({ version: '3.5.12' }),
       getURL: (p) => 'chrome-extension://ext-test-id/' + String(p || ''),
       onMessage: { addListener: (fn) => { listeners.onMessage = fn; } }
     },
@@ -926,7 +926,7 @@ function loadAiSettingsSandbox(opts) {
   const chromeMock = {
     runtime: {
       lastError: null,
-      getManifest: () => ({ version: '3.5.11' }),
+      getManifest: () => ({ version: '3.5.12' }),
       sendMessage: (msg, cb) => {
         sentMessages.push(msg);
         Promise.resolve(runtimeHandler(msg)).then((res) => { if (cb) cb(res); });
@@ -1022,7 +1022,7 @@ function loadOnboardingSandbox(opts) {
   const chromeMock = {
     runtime: {
       lastError: null,
-      getManifest: () => ({ version: '3.5.11' }),
+      getManifest: () => ({ version: '3.5.12' }),
       sendMessage: (msg, cb) => {
         sentMessages.push(msg);
         Promise.resolve(runtimeHandler(msg)).then((res) => { if (cb) cb(res); });
@@ -1183,6 +1183,8 @@ function loadContentSandbox(opts) {
       get uiHint() { return typeof uiHint !== 'undefined' ? uiHint : undefined; },
       get runOrigAudioMode() { return typeof runOrigAudioMode !== 'undefined' ? runOrigAudioMode : undefined; },
       get runSynthApi() { return typeof runSynthApi !== 'undefined' ? runSynthApi : undefined; },
+      get pickRetryVoiceProfile() { return typeof pickRetryVoiceProfile !== 'undefined' ? pickRetryVoiceProfile : undefined; },
+      get retestSingleQuestion() { return typeof retestSingleQuestion !== 'undefined' ? retestSingleQuestion : undefined; },
       get runAuditCheck() { return typeof runAuditCheck !== 'undefined' ? runAuditCheck : undefined; },
       get auditPlayback() { return typeof auditPlayback !== 'undefined' ? auditPlayback : undefined; },
       get hasOrigAudioBtn() { return typeof hasOrigAudioBtn !== 'undefined' ? hasOrigAudioBtn : undefined; },
@@ -1335,7 +1337,7 @@ function loadContentSandbox(opts) {
     runtime: {
       id: 'ext-test-id',
       lastError: null,
-      getManifest: () => ({ version: '3.5.11' }),
+      getManifest: () => ({ version: '3.5.12' }),
       getURL: (p) => 'chrome-extension://ext-test-id/' + String(p || ''),
       sendMessage: (msg, cb) => {
         runtimeCalls.push(msg);
@@ -3056,10 +3058,10 @@ test('23.screenshot_and_ax_subtree: 无题区容器截图直接返回空串不�
 });
 
 // 24. 版本号一致性校验
-test('24.version_3511_consistency: manifest.json 与 package.json 版本号均为 3.5.11 且文档同步', () => {
+test('24.version_3512_consistency: manifest.json 与 package.json 版本号均为 3.5.12 且文档同步', () => {
   const manifest = JSON.parse(readSource('manifest.json'));
   const pkg = JSON.parse(readSource('package.json'));
-  assert.strictEqual(manifest.version, '3.5.11');
+  assert.strictEqual(manifest.version, '3.5.12');
   assert.strictEqual(pkg.version, manifest.version);
   for (const filename of ['README.md', 'onboarding.html', 'onboarding.js', 'ai-settings.html', 'ai-settings.js', 'content.js']) {
     assert.ok(readSource(filename).includes('v' + manifest.version), filename + ' 版本号必须同步');
@@ -8184,9 +8186,10 @@ test('56.banked_cloze_uexwords_caption_speaking_lowercase_selfheal_and_bounded_l
     if (oldBanner) oldBanner.remove();
     mountSub();
     const ok2 = await api.runOrigAudioMode(true);
-    assert.strictEqual(ok2, true);
+    assert.strictEqual(ok2, false, '重评达上限后整节均分 65 仍低于阈值 85 时必须暂停不提交');
     assert.strictEqual(evalCallCount, 2, '上限设为 1 次时，初评 60 后仅重做 1 次（65），绝不触发第 2 次重做');
-    assert.strictEqual(userstate.p_1.c_1[0].score, 65, '未达阈值但高于初评时保留较优分 65');
+    assert.strictEqual(userstate.p_1.c_1[0].score, 65, '未达阈值但高于初评时保留较优分 65 写入页面以便手动提交或单题重测');
+    assert.ok(api.getStepText().includes('暂停提交'), '整节均分低于阈值时状态提示必须明确标明暂停提交：' + api.getStepText());
   } finally {
     sbOrigRetry.cleanup();
   }
@@ -13701,6 +13704,330 @@ test('80.review_green_red_direct_fix_anti_repeat_and_exact_direct_score_v3511', 
     }
   } finally {
     sbD.cleanup();
+  }
+});
+
+// 81. 低分重做门禁加固：口语 89.6 小数不进位漏判、低于阈值缓存不复用、整节均分低于阈值暂停不提交、单题低但均分达标正常交、AI 延迟出分与重做同分不放行
+test('81.lowscore_gate_fractional_cache_section_avg_and_delayed_same_score', async () => {
+  // Part A + B + C：抓原音模式下（1）89.6 触发重评且均分 <90 暂停不交；（2）低分缓存 89 不复用重评拿 96；（3）2 题 89+95 均分 92 >=90 正常提交
+  let evalSeq = [];
+  let evalCalls = 0;
+  let submitClicks = 0;
+  let uploadSeq = 0;
+  let recentMedia = [];
+  let answerList = {};
+  let userstate = { p_1: { c_1: {} } };
+  const reactProps = {
+    get userstate() { return userstate; },
+    courseSummaryActions: { setUserAnswer: (idx, obj) => { answerList[idx] = plain(obj); } },
+    userstateActions: { saveData: (n) => { if (n) userstate = plain(n); } }
+  };
+
+  const sbSpk = loadContentSandbox({
+    fastTimers: true,
+    hash: '#/course-v1:org+demo_course+2025_01/courseware/u8/u8g10/u8g11/u8g12/p_1',
+    onRuntimeMessage: async (msg) => {
+      if (msg.type === 'GET_ONBOARD_STATE') return { ok: true, ack: true, guide: true };
+      if (msg.type === 'GET_AI_CONFIG') return { ok: true, configured: false, hostGranted: false };
+      if (msg.type === 'GET_MEDIA_SINCE') return { urls: recentMedia.slice() };
+      if (msg.type === 'GET_AUDIO') return { ok: true, b64: Buffer.from('RIFF_GATE_' + msg.url).toString('base64') };
+      if (msg.type === 'CDP_ATTACH' || msg.type === 'CDP_DETACH') return { ok: true };
+      if (msg.type === 'EVAL') return { ok: true, value: String(vm.runInContext(msg.expr, sbSpk.ctx)) };
+      return { ok: true };
+    },
+    fetch: async (url) => {
+      const u = String(url);
+      if (u.includes('/course/api/v3/clio/sig')) return new MockResponse({ timestamp: '1700000100', sig: 'sig-81' }, { status: 200 });
+      if (u.includes('/media/user_resource/cms/token')) {
+        uploadSeq++;
+        return new MockResponse({
+          upToken: 'utok-81',
+          fileKey: 'u8g12/q' + uploadSeq + '.wav',
+          domain: 'https://cdn.example.com',
+          zone: 'z0'
+        }, { status: 200 });
+      }
+      if (u.includes('upload.qiniup.com')) return new MockResponse({ ok: true }, { status: 200 });
+      return new MockResponse({}, { status: 404 });
+    }
+  });
+  try {
+    const { h, doc, win, localStore, sessionStore, api } = sbSpk;
+    doc.cookie = 'csrftoken=csrf-81';
+    localStore.setItem('userInfo', JSON.stringify({ userId: 'stu_81', open_id: '81818181818181818181818181818181' }));
+    localStore.setItem('unipusHelperRetryMin', '90');
+    localStore.setItem('unipusHelperRetryMaxCount', '2');
+
+    win.AudioContext = class {
+      async decodeAudioData() { return { duration: 1.4, numberOfChannels: 1, sampleRate: 16000, getChannelData: () => new Float32Array(2400) }; }
+      async close() {}
+    };
+    win.OfflineAudioContext = class {
+      constructor(_c, l) { this._len = Math.max(1, l || 2400); }
+      createBufferSource() { return { playbackRate: { value: 1 }, connect: () => {}, start: () => {} }; }
+      get destination() { return {}; }
+      async startRendering() { return { getChannelData: () => new Float32Array(this._len) }; }
+    };
+    sbSpk.ctx.WebSocket = class {
+      constructor() {
+        this.readyState = 1;
+        setTimeout(() => { if (this.onopen) this.onopen(); }, 0);
+      }
+      send(data) {
+        if (typeof data === 'string' && data.includes('"stop"')) {
+          const sc = evalSeq[Math.min(evalCalls, evalSeq.length - 1)];
+          evalCalls++;
+          setTimeout(() => {
+            if (this.onmessage) {
+              this.onmessage({
+                data: JSON.stringify({
+                  code: 0,
+                  finalResult: { url: '', result: { total: sc, accuracy: sc, fluency: sc, completeness: 100, details: [] } }
+                })
+              });
+            }
+          }, 0);
+        }
+      }
+      close() {}
+    };
+
+    const mountItems = (texts) => {
+      doc.body.innerHTML = '';
+      const lis = texts.map((txt, idx) => {
+        const demoBtn = h('svg', { class: 'audio--circle-player-1X3DV' });
+        demoBtn.addEventListener('click', () => { recentMedia = ['https://ucontent.unipus.cn/audio/s81_q' + (idx + 1) + '.mp3']; });
+        return h('li', { class: 'sentencesToRead--item-MA7ZO' }, [
+          h('div', { class: 'sentencesToRead--html-view-class', text: (idx + 1) + '. ' + txt }),
+          h('div', { class: 'sentencesToRead--record-pos-q4YSV' }, [
+            h('div', { class: 'sentencesToRead--circle-player-wrap-1hD7Z' }, [demoBtn]),
+            h('svg', { class: 'sentencesToRead--record-circle-player-1ADLj' }),
+            h('svg', { class: 'sentencesToRead--record-circle-player-right-1w7mq' })
+          ])
+        ]);
+      });
+      const ol = h('ol', { class: 'sentencesToRead--wrapper-1rriJ' }, lis);
+      ol['__reactInternalInstance$r'] = {
+        _currentElement: { _owner: { _instance: { props: reactProps }, _currentElement: { _owner: null } } }
+      };
+      const subBtn = h('button', { type: 'button', text: '提 交', rect: { left: 200, top: 420, width: 80, height: 32 } });
+      subBtn.addEventListener('click', () => {
+        submitClicks++;
+        subBtn.remove();
+        doc.body.appendChild(h('div', { class: 'res-banner', text: '本次得分：92分' }));
+      });
+      doc.body.appendChild(ol);
+      doc.body.appendChild(subBtn);
+    };
+
+    mountItems(['Practice makes perfect every day.']);
+    await api.boot();
+    api.setWorkMode('basic');
+    api.setAutoNext(false);
+
+    // 场景 A：89.6 (<90) 不能被 Math.round 进位成 90 漏判；重评 2 次后最高 89.8 仍 <90，暂停不提交并保留低分缓存
+    evalSeq = [89.6, 89.8, 89.7];
+    evalCalls = 0;
+    submitClicks = 0;
+    const okA = await api.runOrigAudioMode(true);
+    assert.strictEqual(okA, false, '89.6->89.8->89.7 均低于 90 时必须暂停提交');
+    assert.strictEqual(evalCalls, 3, '89.6 必须触发重评（1 次初评 + 2 次重评 = 3 次），不可因四舍五入进位成 90 跳过重评');
+    assert.strictEqual(submitClicks, 0, '均分低于阈值暂停提交时绝不能点击提交按钮');
+    assert.ok(api.getStepText().includes('暂停提交'), api.getStepText());
+
+    // 场景 B：刚才 89.8 已进单题缓存，在阈值仍为 90 时重跑不得盲目复用 89.8 缓存，必须重评拿到 96 后正常提交
+    evalSeq = [96];
+    evalCalls = 0;
+    submitClicks = 0;
+    mountItems(['Practice makes perfect every day.']);
+    const okB = await api.runOrigAudioMode(true);
+    assert.strictEqual(okB, true, '重跑拒绝复用低分缓存并评出 96 分后应正常提交');
+    assert.strictEqual(evalCalls, 1, '低于当前阈值的 89.8 缓存必须跳过复用并重新评测');
+    assert.strictEqual(submitClicks, 1, '达标后应点击提交 1 次');
+
+    // 场景 C：2 题小节，第 1 题重评上限 1 次后仍为 89，但第 2 题 95，整节均分 92 >= 90，应正常提交
+    sessionStore.clear();
+    localStore.setItem('unipusHelperRetryMaxCount', '1');
+    evalSeq = [89, 89, 95];
+    evalCalls = 0;
+    submitClicks = 0;
+    answerList = {};
+    userstate = { p_1: { c_1: {} } };
+    mountItems(['First short speaking line.', 'Second fluent speaking line.']);
+    const okC = await api.runOrigAudioMode(true);
+    assert.strictEqual(okC, true, '单题 89 但整节均分 92 >= 90 时应正常提交');
+    assert.strictEqual(evalCalls, 3, '第 1 题初评+1次重评 + 第 2 题 1 次 = 3 次');
+    assert.strictEqual(submitClicks, 1, '整节均分达标应正常提交');
+  } finally {
+    sbSpk.cleanup();
+  }
+
+  // Part D + E：AI 客观题（1）提交后分数延迟渲染仍等待并捕获 89 < 90；（2）重做后与旧分同为 89 仍触发低分门禁不放行
+  for (const mode81 of ['delayed-89', 'same-89']) {
+    let receipts = [];
+    let onReceipt = () => {};
+    const sbAi = loadContentSandbox({
+      fastTimers: true,
+      hash: '#/course-v1:org+demo_course+2025_01/courseware/u8/u8g20/u8g21/u8g22/p_1',
+      onRuntimeMessage: async (msg) => {
+        if (msg.type === 'GET_SUBMIT_RECEIPT') {
+          onReceipt();
+          return { ok: true, receipts: receipts.slice() };
+        }
+        return { ok: true, ack: true, guide: true };
+      }
+    });
+    try {
+      const { api, doc, h, localStore, win } = sbAi;
+      localStore.setItem('unipusHelperRetryMin', '90');
+      await api.boot();
+      const scoreBox = h('div', { class: 'score-box', text: mode81 === 'same-89' ? '本次得分：89分' : '' });
+      const submitBtn = h('button', { type: 'button', text: '提交', rect: { left: 200, top: 360, width: 80, height: 34 } });
+      doc.body.appendChild(scoreBox);
+      doc.body.appendChild(submitBtn);
+
+      submitBtn.addEventListener('click', () => {
+        const now = Date.now();
+        receipts = [{ method: 'POST', ok: true, statusCode: 200, path: '/course/api/v3/submit/u8g22', t: now, startedAt: now }];
+        submitBtn.remove();
+        doc.body.appendChild(h('button', { type: 'button', text: '再做一次', rect: { left: 200, top: 360, width: 90, height: 34 } }));
+        if (mode81 === 'delayed-89') {
+          onReceipt = () => {
+            win.setTimeout(() => { scoreBox.textContent = '本次得分：89分'; }, 200);
+          };
+        }
+      });
+
+      const okAi = await api.submitAiPage(submitBtn, 'objective_choice', { allowLowScoreRedo: mode81 === 'delayed-89' });
+      assert.strictEqual(okAi, false, mode81 + '：89 分低于阈值 90 绝不可判为提交成功');
+      if (mode81 === 'delayed-89') {
+        assert.match(api.getStepText(), /89 分低于重做线 90 分/, api.getStepText());
+      } else {
+        assert.match(api.getStepText(), /低分待核对（89 分）/, api.getStepText());
+      }
+    } finally {
+      sbAi.cleanup();
+    }
+  }
+
+  // Part F：非英美地区同国换音色重评 + 未提交低分暂停后单题重测同步更新页面待交 React 分数
+  let synthEvalSeq = [88, 89, 96];
+  let synthEvalIdx = 0;
+  let synthSubClicks = 0;
+  let synthUpSeq = 0;
+  let synthUserstate = { p_1: { c_1: {} } };
+  let synthAnswerList = {};
+  const synthReactProps = {
+    get userstate() { return synthUserstate; },
+    courseSummaryActions: { setUserAnswer: (idx, obj) => { synthAnswerList[idx] = plain(obj); } },
+    userstateActions: { saveData: (n) => { if (n) synthUserstate = plain(n); } }
+  };
+  const sbRetest = loadContentSandbox({
+    fastTimers: true,
+    hash: '#/course-v1:org+demo_course+2025_01/courseware/u8/u8g30/u8g31/u8g32/p_1',
+    onRuntimeMessage: async (msg) => {
+      if (msg.type === 'GET_ONBOARD_STATE') return { ok: true, ack: true, guide: true };
+      if (msg.type === 'GET_AI_CONFIG') return { ok: true, configured: false, hostGranted: false };
+      if (msg.type === 'TTS') return { ok: true, b64: Buffer.from('RIFF_TTS_81_' + (msg.voice || '')).toString('base64') };
+      if (msg.type === 'CDP_ATTACH' || msg.type === 'CDP_DETACH') return { ok: true };
+      if (msg.type === 'EVAL') return { ok: true, value: String(vm.runInContext(msg.expr, sbRetest.ctx)) };
+      return { ok: true };
+    },
+    fetch: async (url) => {
+      const u = String(url);
+      if (u.includes('/course/api/v3/clio/sig')) return new MockResponse({ timestamp: '1700000200', sig: 'sig-81f' }, { status: 200 });
+      if (u.includes('/media/user_resource/cms/token')) {
+        synthUpSeq++;
+        return new MockResponse({
+          upToken: 'utok-81f',
+          fileKey: 'u8g32/q' + synthUpSeq + '.wav',
+          domain: 'https://cdn.example.com',
+          zone: 'z0'
+        }, { status: 200 });
+      }
+      if (u.includes('upload.qiniup.com')) return new MockResponse({ ok: true }, { status: 200 });
+      return new MockResponse({}, { status: 404 });
+    }
+  });
+  try {
+    const { h, doc, win, localStore, api } = sbRetest;
+    doc.cookie = 'csrftoken=csrf-81f';
+    localStore.setItem('userInfo', JSON.stringify({ userId: 'stu_81f', open_id: '8181818181818181818181818181818f' }));
+    localStore.setItem('unipusHelperVoice', 'en-SG-LunaNeural');
+    localStore.setItem('unipusHelperRetryMin', '90');
+    localStore.setItem('unipusHelperRetryMaxCount', '1');
+
+    win.AudioContext = class {
+      async decodeAudioData() { return { duration: 1.4, numberOfChannels: 1, sampleRate: 16000, getChannelData: () => new Float32Array(2400) }; }
+      async close() {}
+    };
+    win.OfflineAudioContext = class {
+      constructor(_c, l) { this._len = Math.max(1, l || 2400); }
+      createBufferSource() { return { playbackRate: { value: 1 }, connect: () => {}, start: () => {} }; }
+      get destination() { return {}; }
+      async startRendering() { return { getChannelData: () => new Float32Array(this._len) }; }
+    };
+    sbRetest.ctx.WebSocket = class {
+      constructor() {
+        this.readyState = 1;
+        setTimeout(() => { if (this.onopen) this.onopen(); }, 0);
+      }
+      send(data) {
+        if (typeof data === 'string' && data.includes('"stop"')) {
+          const sc = synthEvalSeq[Math.min(synthEvalIdx, synthEvalSeq.length - 1)];
+          synthEvalIdx++;
+          setTimeout(() => {
+            if (this.onmessage) {
+              this.onmessage({
+                data: JSON.stringify({
+                  code: 0,
+                  finalResult: { url: '', result: { total: sc, accuracy: sc, fluency: sc, completeness: 100, details: [] } }
+                })
+              });
+            }
+          }, 0);
+        }
+      }
+      close() {}
+    };
+
+    const ol = h('ol', { class: 'sentencesToRead--wrapper-1rriJ' }, [
+      h('li', { class: 'sentencesToRead--item-MA7ZO' }, [
+        h('div', { class: 'sentencesToRead--html-view-class', text: '1. Practice makes perfect every day.' }),
+        h('div', { class: 'sentencesToRead--record-pos-q4YSV' }, [
+          h('svg', { class: 'sentencesToRead--record-circle-player-1ADLj' }),
+          h('svg', { class: 'sentencesToRead--record-circle-player-right-1w7mq' })
+        ])
+      ])
+    ]);
+    ol['__reactInternalInstance$r'] = {
+      _currentElement: { _owner: { _instance: { props: synthReactProps }, _currentElement: { _owner: null } } }
+    };
+    const subBtn = h('button', { type: 'button', text: '提 交', rect: { left: 200, top: 420, width: 80, height: 32 } });
+    subBtn.addEventListener('click', () => { synthSubClicks++; });
+    doc.body.appendChild(ol);
+    doc.body.appendChild(subBtn);
+
+    await api.boot();
+    api.setWorkMode('basic');
+    api.setAutoNext(false);
+
+    // 1) 非英美地区（新加坡 en-SG-LunaNeural）低分重评必须保持同地区（en-SG-WayneNeural），不跳回英音 Sonia
+    const retryProf = api.pickRetryVoiceProfile({ voice: 'en-SG-LunaNeural', rate: '+0%', pitch: '+0Hz' });
+    assert.strictEqual(retryProf.voice, 'en-SG-WayneNeural', '非英美地区低分重评必须在同国家组内换音色');
+
+    // 2) 初评 88 -> 重评 89（均低于 90）暂停不提交，但已写入 89 到 React state
+    const pausedOk = await api.runSynthApi();
+    assert.strictEqual(pausedOk, false, '89 低于 90 时免录音模式应暂停不提交');
+    assert.strictEqual(synthSubClicks, 0, '暂停态不得触发提交点击');
+    assert.strictEqual(synthUserstate.p_1.c_1[0].score, 89, '暂停态页面 React state 应暂存最高分 89');
+
+    // 3) 在未提交暂停态下点击「重测此题」评出 96 分，页面待交 React state 必须同步更新为 96
+    await api.retestSingleQuestion(0);
+    assert.strictEqual(synthUserstate.p_1.c_1[0].score, 96, '未提交暂停态重测拿到 96 后必须立即写回页面 React state');
+    assert.ok((api.uiMsg && api.uiMsg.textContent || '').includes('已同步更新页面待交作答'), api.uiMsg && api.uiMsg.textContent);
+  } finally {
+    sbRetest.cleanup();
   }
 });
 

@@ -132,7 +132,7 @@
       }
     } catch (e) { /* 读取清单失败时回退默认版本号 */ }
     if (!badgeEl.textContent) {
-      badgeEl.textContent = 'v3.5.11';
+      badgeEl.textContent = 'v3.5.12';
     }
   }
 
