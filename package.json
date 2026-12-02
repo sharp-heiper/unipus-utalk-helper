@@ -2,10 +2,10 @@
   "name": "unipus-score-helper-edge",
   "private": true,
   "license": "MIT",
-  "version": "3.5.12",
+  "version": "3.6.0",
   "description": "Unipus 练一练助手（浏览器扩展，无构建步骤）",
   "scripts": {
-    "check": "node --check background.js && node --check content.js && node --check violet-pet.js && node --check ai-settings.js && node --check onboarding.js",
+    "check": "node --check background.js && node --check content.js && node --check violet-pet.js && node --check ai-settings.js && node --check onboarding.js && node --check voice-clone.js",
     "check:manifest": "node -e \"JSON.parse(require('fs').readFileSync('manifest.json','utf8'));console.log('manifest.json OK')\"",
     "test": "node tests/behavior.test.js",
     "pack": "node scripts/pack.js"

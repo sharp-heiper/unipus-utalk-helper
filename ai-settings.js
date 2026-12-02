@@ -28,6 +28,39 @@
     }
   };
 
+  const STT_PRESETS = {
+    siliconflow: {
+      mode: 'custom',
+      baseUrl: 'https://api.siliconflow.cn/v1',
+      model: 'FunAudioLLM/SenseVoiceSmall'
+    },
+    groq: {
+      mode: 'custom',
+      baseUrl: 'https://api.groq.com/openai/v1',
+      model: 'whisper-large-v3-turbo'
+    },
+    reuse_main: {
+      mode: 'reuse_main',
+      baseUrl: '',
+      model: 'multimodal'
+    },
+    openai_stt: {
+      mode: 'custom',
+      baseUrl: 'https://api.openai.com/v1',
+      model: 'gpt-4o-mini-transcribe'
+    },
+    qwen_stt: {
+      mode: 'custom',
+      baseUrl: 'https://dashscope.aliyuncs.com/compatible-mode/v1',
+      model: 'paraformer-v2'
+    },
+    local_whisper: {
+      mode: 'custom',
+      baseUrl: 'http://localhost:8000/v1',
+      model: 'whisper-1'
+    }
+  };
+
   const DEFAULT_PROTECTED_HOSTS = [
     'unipus.cn',
     'speech.platform.bing.com',
@@ -172,7 +205,7 @@
       }
     } catch (e) { /* ignore */ }
     if (!badgeEl.textContent) {
-      badgeEl.textContent = 'v3.5.12';
+      badgeEl.textContent = 'v3.6.0';
     }
   }
 
@@ -400,10 +433,23 @@
   let lastPermErrMsg = '';
 
   function requestHostPermission(ep) {
+    return requestHostPermissionsList(ep ? [ep] : []);
+  }
+
+  function requestHostPermissionsList(eps) {
     lastPermErrMsg = '';
+    const origins = [];
+    const seen = new Set();
+    const list = Array.isArray(eps) ? eps : [];
+    for (let i = 0; i < list.length; i++) {
+      const ep = list[i];
+      if (!ep || !ep.ok || !ep.originPattern || seen.has(ep.originPattern)) continue;
+      seen.add(ep.originPattern);
+      origins.push(ep.originPattern);
+    }
     // 直接在同步点击调用链上触发 permissions.request，保留浏览器用户手势上下文
     return new Promise(function (resolve) {
-      if (!ep || !ep.ok || !ep.originPattern) {
+      if (origins.length === 0) {
         resolve(false);
         return;
       }
@@ -421,7 +467,7 @@
         resolve(!!granted);
       };
       try {
-        const ret = chrome.permissions.request({ origins: [ep.originPattern] }, function (res) {
+        const ret = chrome.permissions.request({ origins: origins }, function (res) {
           const le = chrome.runtime && chrome.runtime.lastError;
           if (le) {
             done(false, le.message || String(le));
@@ -550,6 +596,22 @@
     const btnClear = document.getElementById('btn-clear');
     const btnReloadConfig = document.getElementById('btn-reload-config');
     const clearConfirmModal = document.getElementById('clear-confirm-modal');
+
+    // STT 听力自动转写折叠区控件（Mock DOM 沙盒中可能不存在，所有引用均做空值保护）
+    const sttDetails = document.getElementById('stt-details');
+    const sttStatusHint = document.getElementById('stt-status-hint');
+    const inputSttEnabled = document.getElementById('input-stt-enabled');
+    const sttPresetGrid = document.getElementById('stt-preset-grid');
+    const sttPresetBtns = sttPresetGrid ? Array.prototype.slice.call(sttPresetGrid.querySelectorAll('.preset-chip')) : [];
+    const inputSttBaseUrl = document.getElementById('input-stt-base-url');
+    const inputSttModel = document.getElementById('input-stt-model');
+    const inputSttApiKey = document.getElementById('input-stt-api-key');
+    const btnToggleSttKey = document.getElementById('btn-toggle-stt-key');
+    const sttPermBadge = document.getElementById('stt-perm-badge');
+    const sttLocalNote = document.getElementById('stt-local-note');
+    const sttKeyHint = document.getElementById('stt-key-hint');
+    const sttModeNote = document.getElementById('stt-mode-note');
+    const btnTestStt = document.getElementById('btn-test-stt');
     if (isEmbedded && btnSave) {
       btnSave.textContent = '授权域名并保存返回';
     }
@@ -610,6 +672,16 @@
     let clearConfirmPending = false;
     let userInteracted = false;
     let themeUserToggled = false;
+    let sttMode = 'custom';
+    let sttHasKeyWithoutSecret = false;
+    let sttKeyMaskText = '';
+    let sttKeyBoundOrigin = '';
+    let savedSttKeyExists = false;
+    let savedSttKeyMask = '';
+    let savedSttKeyOrigin = '';
+    let lastSttBaseExactOrigin = '';
+    let savedSttOriginPattern = '';
+    let sttBadgeSeq = 0;
 
     if (btnThemeToggle) {
       btnThemeToggle.addEventListener('click', function () {
@@ -709,10 +781,17 @@
       if (btnSave) btnSave.disabled = busy || waitingConfig;
       if (btnClear) btnClear.disabled = busy || waitingConfig;
       if (btnTest) btnTest.disabled = busy || (waitingConfig && !hasDraftApiKey);
+      if (btnTestStt) {
+        const hasDraftSttKey = Boolean(inputSttApiKey && inputSttApiKey.value.trim());
+        btnTestStt.disabled = busy || (waitingConfig && !hasDraftSttKey && !hasDraftApiKey);
+      }
     }
 
     function setBusy(nextBusy) {
       busy = !!nextBusy;
+      if (typeof document !== 'undefined' && document.body && document.body.dataset) {
+        document.body.dataset.aiBusy = busy ? 'true' : 'false';
+      }
       syncActionButtonsDisabled();
       if (inputBaseUrl) inputBaseUrl.disabled = busy;
       if (inputApiKey) inputApiKey.disabled = busy;
@@ -723,6 +802,14 @@
       if (btnReloadConfig) btnReloadConfig.disabled = busy;
       for (let i = 0; i < presetBtns.length; i++) {
         if (presetBtns[i]) presetBtns[i].disabled = busy;
+      }
+      if (inputSttEnabled) inputSttEnabled.disabled = busy;
+      if (inputSttBaseUrl) inputSttBaseUrl.disabled = busy || sttMode === 'reuse_main';
+      if (inputSttModel) inputSttModel.disabled = busy;
+      if (inputSttApiKey) inputSttApiKey.disabled = busy || sttMode === 'reuse_main';
+      syncSttKeyToggleBtnState();
+      for (let i = 0; i < sttPresetBtns.length; i++) {
+        if (sttPresetBtns[i]) sttPresetBtns[i].disabled = busy;
       }
     }
 
@@ -984,6 +1071,278 @@
       return { ok: true, ep: ep, config: config };
     }
 
+    function syncSttStatusHint() {
+      const enabled = Boolean(inputSttEnabled && inputSttEnabled.checked);
+      if (sttStatusHint) {
+        sttStatusHint.textContent = enabled ? '已开启' : '未开启';
+        sttStatusHint.classList.toggle('is-on', enabled);
+      }
+      return enabled;
+    }
+
+    function findMatchingSttPresetKey(urlVal) {
+      const curUrl = String(urlVal || '').trim().replace(/\/+$/, '').toLowerCase();
+      if (!curUrl) return '';
+      const keys = Object.keys(STT_PRESETS);
+      for (let i = 0; i < keys.length; i++) {
+        const k = keys[i];
+        const p = STT_PRESETS[k];
+        if (p && p.mode === 'custom' && p.baseUrl && p.baseUrl.replace(/\/+$/, '').toLowerCase() === curUrl) {
+          return k;
+        }
+      }
+      return '';
+    }
+
+    function syncSttKeyToggleBtnState() {
+      const isReuse = sttMode === 'reuse_main';
+      const maskedOnly = Boolean(!isReuse && sttHasKeyWithoutSecret && !(inputSttApiKey && inputSttApiKey.value));
+      if (maskedOnly) {
+        if (inputSttApiKey) inputSttApiKey.type = 'password';
+        if (btnToggleSttKey) {
+          btnToggleSttKey.disabled = true;
+          btnToggleSttKey.textContent = '已掩码';
+          btnToggleSttKey.setAttribute('aria-pressed', 'false');
+          btnToggleSttKey.title = '出于安全隔离，已保存的转写密钥不回显明文；直接留空即可沿用，输入新密钥时可切换显示';
+        }
+      } else if (btnToggleSttKey) {
+        btnToggleSttKey.disabled = !!busy || isReuse;
+        const showing = Boolean(inputSttApiKey && inputSttApiKey.type === 'text');
+        btnToggleSttKey.textContent = showing ? '隐藏' : '显示';
+        btnToggleSttKey.setAttribute('aria-pressed', showing ? 'true' : 'false');
+        btnToggleSttKey.title = '';
+      }
+    }
+
+    function resetSttApiKeyVisibility() {
+      if (inputSttApiKey) inputSttApiKey.type = 'password';
+      syncSttKeyToggleBtnState();
+    }
+
+    function restoreSavedSttKeyMaskIfApplicable() {
+      if (!(inputSttApiKey && !inputSttApiKey.value.trim() && savedSttKeyExists && savedSttKeyOrigin)) {
+        return false;
+      }
+      const curEp = normalizeEndpointClient(inputSttBaseUrl ? inputSttBaseUrl.value : '');
+      if (curEp.ok && curEp.exactOrigin === savedSttKeyOrigin) {
+        sttHasKeyWithoutSecret = true;
+        sttKeyMaskText = savedSttKeyMask || '****';
+        sttKeyBoundOrigin = savedSttKeyOrigin;
+        inputSttApiKey.placeholder = '已保存转写密钥（' + sttKeyMaskText + '），留空沿用或输入新密钥覆盖';
+        return true;
+      }
+      return false;
+    }
+
+    function clearBoundSttKeyIfOriginChanged(nextOrigin, isLocalTarget) {
+      const hasAnyKey = Boolean((inputSttApiKey && inputSttApiKey.value) || sttHasKeyWithoutSecret);
+      const targetOrigin = nextOrigin || '';
+      if (!hasAnyKey || !sttKeyBoundOrigin || sttKeyBoundOrigin === targetOrigin) {
+        return false;
+      }
+      if (inputSttApiKey) {
+        inputSttApiKey.value = '';
+        inputSttApiKey.placeholder = '粘贴转写自备 API Key（如 sk-...）';
+      }
+      sttHasKeyWithoutSecret = false;
+      sttKeyMaskText = '';
+      sttKeyBoundOrigin = '';
+      syncSttKeyToggleBtnState();
+      syncActionButtonsDisabled();
+      if (isLocalTarget) {
+        showStatus('warn', '已切换至本地转写服务或更换端口，为防止密钥误发已清空原转写 API Key（本地 Whisper 通常无需填写 Key）。');
+      } else {
+        showStatus('warn', '为防止跨服务商或跨端口泄漏，已清空原转写 API Key，请填入新密钥。');
+      }
+      return true;
+    }
+
+    function syncSttModeUI() {
+      const isReuse = sttMode === 'reuse_main';
+      if (inputSttBaseUrl) {
+        inputSttBaseUrl.disabled = !!busy || isReuse;
+        if (isReuse) {
+          inputSttBaseUrl.placeholder = '复用上方主 AI 接口地址';
+        } else {
+          inputSttBaseUrl.placeholder = 'https://api.siliconflow.cn/v1';
+        }
+      }
+      if (inputSttApiKey) {
+        inputSttApiKey.disabled = !!busy || isReuse;
+        if (isReuse) {
+          inputSttApiKey.placeholder = '复用上方主 AI 自备 API Key，无需单独填写';
+        } else if (sttHasKeyWithoutSecret && !inputSttApiKey.value) {
+          inputSttApiKey.placeholder = '已保存转写密钥（' + (sttKeyMaskText || '****') + '），留空沿用或输入新密钥覆盖';
+        } else {
+          inputSttApiKey.placeholder = '粘贴转写自备 API Key（如 sk-...）';
+        }
+      }
+      if (inputSttModel) {
+        inputSttModel.placeholder = isReuse ? 'multimodal' : 'FunAudioLLM/SenseVoiceSmall';
+      }
+      if (sttModeNote) {
+        sttModeNote.textContent = isReuse
+          ? '已选「复用主 AI 密钥」：模型填 multimodal 时向多模态主模型直传音频（若主模型不支持音频输入，也可改填同源 /audio/transcriptions 转写模型如 whisper-1）。'
+          : '独立转写接口（兼容 OpenAI /audio/transcriptions）：硅基流动（SenseVoiceSmall）与 Groq（Whisper Large V3 Turbo）均支持自备 API Key 免费调用；也可填 OpenAI、通义或本地 Whisper。';
+      }
+      syncSttKeyToggleBtnState();
+    }
+
+    function syncSttPresetHighlight() {
+      let matchedKey = '';
+      if (sttMode === 'reuse_main') {
+        matchedKey = 'reuse_main';
+      } else {
+        const curUrl = (inputSttBaseUrl ? inputSttBaseUrl.value : '').trim();
+        matchedKey = findMatchingSttPresetKey(curUrl);
+        if (curUrl && !matchedKey) {
+          matchedKey = 'custom';
+        }
+      }
+      for (let i = 0; i < sttPresetBtns.length; i++) {
+        const btn = sttPresetBtns[i];
+        const key = btn.getAttribute('data-stt-preset') || '';
+        if (key === matchedKey) {
+          btn.classList.add('is-active');
+        } else {
+          btn.classList.remove('is-active');
+        }
+      }
+      return matchedKey;
+    }
+
+    async function refreshSttPermissionBadge() {
+      if (!sttPermBadge && !sttLocalNote && !sttKeyHint) return;
+      const seq = ++sttBadgeSeq;
+      const enabled = Boolean(inputSttEnabled && inputSttEnabled.checked);
+      if (sttMode === 'reuse_main') {
+        if (sttLocalNote) sttLocalNote.hidden = true;
+        if (sttKeyHint) sttKeyHint.textContent = '复用上方主 AI 自备 API Key，无需单独填写';
+        if (!sttPermBadge) return;
+        const mainEp = normalizeEndpointClient(inputBaseUrl ? inputBaseUrl.value : '');
+        if (!mainEp.ok) {
+          sttPermBadge.className = 'perm-badge is-warn';
+          sttPermBadge.textContent = '复用主 AI 域名权限（请先在上方配置主 AI 接口地址）';
+          return;
+        }
+        const grantedMain = await containsHostPermission(mainEp);
+        if (seq !== sttBadgeSeq) return;
+        if (grantedMain) {
+          sttPermBadge.className = 'perm-badge is-ok';
+          sttPermBadge.textContent = '复用主 AI 已授权域名：' + mainEp.originPattern;
+        } else {
+          sttPermBadge.className = 'perm-badge is-warn';
+          sttPermBadge.textContent = '复用主 AI 待授权域名：' + mainEp.originPattern + '（保存或测试时按需申请）';
+        }
+        return;
+      }
+
+      const rawUrl = inputSttBaseUrl ? inputSttBaseUrl.value : '';
+      const ep = normalizeEndpointClient(rawUrl);
+      if (sttLocalNote) {
+        sttLocalNote.hidden = !(ep.ok && ep.isLocal);
+      }
+      if (sttKeyHint) {
+        if (ep.ok && ep.isLocal) {
+          sttKeyHint.textContent = '本地 Whisper 服务可留空';
+        } else if (sttHasKeyWithoutSecret && inputSttApiKey && !inputSttApiKey.value) {
+          sttKeyHint.textContent = '已保存转写密钥 (' + (sttKeyMaskText || '****') + ')，留空将保留原密钥';
+        } else {
+          sttKeyHint.textContent = '仅存本机扩展隔离缓存，本地 Whisper 可留空';
+        }
+      }
+      if (!sttPermBadge) return;
+      if (ep.empty) {
+        sttPermBadge.className = 'perm-badge';
+        sttPermBadge.textContent = enabled
+          ? '请点选上方转写预设，或选「自定义」填写转写接口地址'
+          : '未开启听力转写，保存主配置时不会校验或申请转写域名';
+        return;
+      }
+      if (!ep.ok) {
+        sttPermBadge.className = 'perm-badge is-err';
+        sttPermBadge.textContent = ep.err;
+        return;
+      }
+      const granted = await containsHostPermission(ep);
+      if (seq !== sttBadgeSeq) return;
+      if (granted) {
+        sttPermBadge.className = 'perm-badge is-ok';
+        sttPermBadge.textContent = '已授权转写域名：' + ep.originPattern;
+      } else {
+        sttPermBadge.className = 'perm-badge is-warn';
+        sttPermBadge.textContent = enabled
+          ? ('待授权转写域名：' + ep.originPattern + '（保存或测试时按需申请）')
+          : ('待授权转写域名：' + ep.originPattern + '（当前未开启，保存主配置时不申请）');
+      }
+    }
+
+    function readAndValidateSttForm(requireIfDisabled) {
+      const sttEnabled = Boolean(inputSttEnabled && inputSttEnabled.checked);
+      const mode = (sttMode === 'reuse_main') ? 'reuse_main' : 'custom';
+      const sttBaseUrl = inputSttBaseUrl ? inputSttBaseUrl.value.trim() : '';
+      const sttModel = inputSttModel ? inputSttModel.value.trim() : '';
+      const sttApiKey = inputSttApiKey ? inputSttApiKey.value.trim() : '';
+
+      if (!sttEnabled && !requireIfDisabled) {
+        const cfg = {
+          sttEnabled: false,
+          sttMode: mode,
+          sttBaseUrl: mode === 'reuse_main' ? '' : sttBaseUrl,
+          sttModel: sttModel
+        };
+        if (mode === 'reuse_main') {
+          cfg.sttApiKey = '';
+        } else if (sttApiKey || !sttHasKeyWithoutSecret) {
+          cfg.sttApiKey = sttApiKey;
+        }
+        return { ok: true, validateNeeded: false, sttEp: null, sttConfig: cfg };
+      }
+
+      if (mode === 'reuse_main') {
+        if (!sttModel) {
+          return { ok: false, err: '请填写转写模型名称（复用主 AI 密钥时默认可填 multimodal）', needStt: true };
+        }
+        return {
+          ok: true,
+          validateNeeded: true,
+          sttEp: null,
+          sttConfig: {
+            sttEnabled: sttEnabled,
+            sttMode: 'reuse_main',
+            sttBaseUrl: '',
+            sttModel: sttModel,
+            sttApiKey: ''
+          }
+        };
+      }
+
+      const sttEp = normalizeEndpointClient(sttBaseUrl);
+      if (!sttEp.ok) {
+        return {
+          ok: false,
+          err: sttEp.empty ? '开启听力转写后，请先选择转写预设或填写转写接口地址' : ('听力转写' + sttEp.err),
+          needStt: true
+        };
+      }
+      if (!sttModel) {
+        return { ok: false, err: '请填写听力转写模型名称（Model）', needStt: true };
+      }
+      if (!sttEp.isLocal && !sttApiKey && !sttHasKeyWithoutSecret) {
+        return { ok: false, err: '请填写听力转写自备 API Key（本地 Whisper 可留空）', needStt: true };
+      }
+      const cfg = {
+        sttEnabled: sttEnabled,
+        sttMode: 'custom',
+        sttBaseUrl: sttBaseUrl,
+        sttModel: sttModel
+      };
+      if (sttApiKey || !sttHasKeyWithoutSecret) {
+        cfg.sttApiKey = sttApiKey;
+      }
+      return { ok: true, validateNeeded: true, sttEp: sttEp, sttConfig: cfg };
+    }
+
     if (aiForm) {
       aiForm.addEventListener('submit', function (e) {
         e.preventDefault();
@@ -1115,6 +1474,238 @@
       });
     }
 
+    if (inputSttEnabled) {
+      inputSttEnabled.addEventListener('change', function () {
+        userInteracted = true;
+        syncSttStatusHint();
+        refreshSttPermissionBadge();
+      });
+    }
+
+    for (let i = 0; i < sttPresetBtns.length; i++) {
+      sttPresetBtns[i].addEventListener('click', function () {
+        if (busy) return;
+        userInteracted = true;
+        const key = this.getAttribute('data-stt-preset') || '';
+        showStatus('', '');
+        if (key === 'custom') {
+          const prevPresetKey = sttMode === 'custom'
+            ? findMatchingSttPresetKey(inputSttBaseUrl ? inputSttBaseUrl.value : '')
+            : 'reuse_main';
+          sttMode = 'custom';
+          if (prevPresetKey === 'reuse_main') {
+            if (inputSttBaseUrl) inputSttBaseUrl.value = '';
+            if (inputSttModel && inputSttModel.value.trim() === 'multimodal') {
+              inputSttModel.value = '';
+            }
+            lastSttBaseExactOrigin = '';
+          } else if (prevPresetKey && STT_PRESETS[prevPresetKey]) {
+            if (inputSttBaseUrl) inputSttBaseUrl.value = '';
+            if (inputSttModel && inputSttModel.value.trim() === STT_PRESETS[prevPresetKey].model) {
+              inputSttModel.value = '';
+            }
+            clearBoundSttKeyIfOriginChanged('', false);
+            lastSttBaseExactOrigin = '';
+          } else {
+            const curEp = normalizeEndpointClient(inputSttBaseUrl ? inputSttBaseUrl.value : '');
+            clearBoundSttKeyIfOriginChanged(curEp.ok ? curEp.exactOrigin : '', curEp.ok ? curEp.isLocal : false);
+            lastSttBaseExactOrigin = curEp.ok ? curEp.exactOrigin : '';
+          }
+          syncSttModeUI();
+          syncSttPresetHighlight();
+          refreshSttPermissionBadge();
+          if (inputSttBaseUrl) {
+            inputSttBaseUrl.focus();
+            inputSttBaseUrl.select();
+          }
+          return;
+        }
+        const preset = STT_PRESETS[key];
+        if (!preset) return;
+        if (preset.mode === 'reuse_main') {
+          sttMode = 'reuse_main';
+          if (inputSttModel) inputSttModel.value = preset.model;
+          syncSttModeUI();
+          syncSttPresetHighlight();
+          refreshSttPermissionBadge();
+          syncActionButtonsDisabled();
+          return;
+        }
+        sttMode = 'custom';
+        const nextEp = normalizeEndpointClient(preset.baseUrl);
+        if (nextEp.ok) {
+          clearBoundSttKeyIfOriginChanged(nextEp.exactOrigin, nextEp.isLocal);
+          lastSttBaseExactOrigin = nextEp.exactOrigin;
+        }
+        if (inputSttBaseUrl) inputSttBaseUrl.value = preset.baseUrl;
+        if (inputSttModel) inputSttModel.value = preset.model;
+        syncSttModeUI();
+        syncSttPresetHighlight();
+        refreshSttPermissionBadge();
+        syncActionButtonsDisabled();
+        if (inputSttApiKey && !inputSttApiKey.value && key !== 'local_whisper') {
+          inputSttApiKey.focus();
+        }
+      });
+    }
+
+    if (inputSttBaseUrl) {
+      inputSttBaseUrl.addEventListener('input', function () {
+        userInteracted = true;
+        sttMode = 'custom';
+        const curEp = normalizeEndpointClient(inputSttBaseUrl.value);
+        if (curEp.ok) {
+          if (!sttKeyBoundOrigin && inputSttApiKey && inputSttApiKey.value && lastSttBaseExactOrigin && curEp.exactOrigin !== lastSttBaseExactOrigin) {
+            sttKeyBoundOrigin = lastSttBaseExactOrigin;
+          }
+          if (sttKeyBoundOrigin && curEp.exactOrigin !== sttKeyBoundOrigin) {
+            clearBoundSttKeyIfOriginChanged(curEp.exactOrigin, curEp.isLocal);
+          }
+          if (inputSttApiKey && inputSttApiKey.value && !sttKeyBoundOrigin) {
+            sttKeyBoundOrigin = curEp.exactOrigin;
+          }
+          lastSttBaseExactOrigin = curEp.exactOrigin;
+        }
+        syncSttModeUI();
+        syncSttPresetHighlight();
+        refreshSttPermissionBadge();
+      });
+    }
+
+    if (inputSttApiKey) {
+      inputSttApiKey.addEventListener('input', function () {
+        userInteracted = true;
+        if (inputSttApiKey.value.trim()) {
+          sttHasKeyWithoutSecret = false;
+          const curEp = normalizeEndpointClient(inputSttBaseUrl ? inputSttBaseUrl.value : '');
+          sttKeyBoundOrigin = curEp.ok ? curEp.exactOrigin : '';
+        } else if (!restoreSavedSttKeyMaskIfApplicable()) {
+          sttHasKeyWithoutSecret = false;
+          sttKeyBoundOrigin = '';
+          inputSttApiKey.placeholder = '粘贴转写自备 API Key（如 sk-...）';
+        }
+        syncSttKeyToggleBtnState();
+        syncActionButtonsDisabled();
+        refreshSttPermissionBadge();
+      });
+    }
+
+    if (inputSttModel) {
+      inputSttModel.addEventListener('input', function () {
+        userInteracted = true;
+      });
+    }
+
+    if (btnToggleSttKey && inputSttApiKey) {
+      btnToggleSttKey.addEventListener('click', function () {
+        if (busy || sttMode === 'reuse_main') return;
+        if (!inputSttApiKey.value && sttHasKeyWithoutSecret) {
+          showStatus('warn', '出于安全保护，已保存的转写密钥仅回显掩码占位、不回填明文；如需更换请直接输入新密钥。');
+          syncSttKeyToggleBtnState();
+          return;
+        }
+        const showing = inputSttApiKey.type === 'text';
+        inputSttApiKey.type = showing ? 'password' : 'text';
+        syncSttKeyToggleBtnState();
+      });
+    }
+
+    if (btnTestStt) {
+      btnTestStt.addEventListener('click', async function () {
+        if (busy) return;
+        userInteracted = true;
+        if (sttMode === 'custom') {
+          const preSttEp = normalizeEndpointClient(inputSttBaseUrl ? inputSttBaseUrl.value : '');
+          if (preSttEp.ok) {
+            if (!sttKeyBoundOrigin && inputSttApiKey && inputSttApiKey.value && lastSttBaseExactOrigin && preSttEp.exactOrigin !== lastSttBaseExactOrigin) {
+              sttKeyBoundOrigin = lastSttBaseExactOrigin;
+            }
+            if (sttKeyBoundOrigin && preSttEp.exactOrigin !== sttKeyBoundOrigin) {
+              clearBoundSttKeyIfOriginChanged(preSttEp.exactOrigin, preSttEp.isLocal);
+              refreshSttPermissionBadge();
+            }
+            lastSttBaseExactOrigin = preSttEp.exactOrigin;
+          }
+        }
+        const sttV = readAndValidateSttForm(true);
+        if (!sttV.ok) {
+          if (sttDetails) sttDetails.open = true;
+          showStatus('err', sttV.err);
+          return;
+        }
+        const mainV = readAndValidateForm();
+        if (sttV.sttConfig.sttMode === 'reuse_main' && !mainV.ok) {
+          if (mainV.needAdvanced && advancedDetails) advancedDetails.open = true;
+          showStatus('err', '复用主 AI 密钥测试转写前，请先完善主 AI 配置：' + mainV.err);
+          return;
+        }
+        const reusingMainKey = sttV.sttConfig.sttMode === 'reuse_main' && mainV.ok && !Object.prototype.hasOwnProperty.call(mainV.config, 'apiKey');
+        const reusingSttKey = sttV.sttConfig.sttMode === 'custom' && !Object.prototype.hasOwnProperty.call(sttV.sttConfig, 'sttApiKey') && sttHasKeyWithoutSecret;
+        if ((reusingMainKey || reusingSttKey) && (!configLoaded || loadedRevision === null)) {
+          showStatus('warn', '正在读取当前配置版本，请稍后再试（若长期无法读取请刷新页面）');
+          return;
+        }
+        const targetEp = sttV.sttConfig.sttMode === 'reuse_main' ? mainV.ep : sttV.sttEp;
+        const testEp = Object.freeze(Object.assign({}, targetEp));
+        const sttConfigSnap = Object.freeze(Object.assign({}, sttV.sttConfig));
+        const mainConfigSnap = Object.freeze(mainV.ok ? Object.assign({}, mainV.config) : {});
+        setBusy(true);
+        showStatus('', '');
+        try {
+          const granted = await requestHostPermission(testEp);
+          await refreshPermissionBadge();
+          await refreshSttPermissionBadge();
+          if (!granted) {
+            showStatus(
+              'warn',
+              formatPermDeniedStatus(testEp.originPattern, '无法发起音频转写测试') +
+              (isEmbedded ? '（若侧栏内未弹出授权框，请点右上角「新标签页」在新窗口完成授权）' : '')
+            );
+            return;
+          }
+          [testEp.originPattern, testEp.fallbackOriginPattern].forEach(function (pat) {
+            if (pat && savedOriginPatterns.indexOf(pat) < 0) {
+              savedOriginPatterns.push(pat);
+            }
+          });
+          if (sttConfigSnap.sttMode === 'custom' && testEp.originPattern) {
+            savedSttOriginPattern = testEp.originPattern;
+          }
+          showStatus('', '正在向 ' + testEp.originPattern + ' 发起静音测试音频转写，请稍候...');
+          const testMsg = {
+            type: 'AI_STT_TEST',
+            sttConfig: sttConfigSnap,
+            mainConfig: mainConfigSnap
+          };
+          if (loadedRevision !== null) {
+            testMsg.expectedRevision = loadedRevision;
+          }
+          const res = await sendRuntimeMessage(testMsg, 25000);
+          if (!res || !res.ok) {
+            if (res && res.code === 'CONFIG_CONFLICT') {
+              const curRevTag = (res.currentRevision != null) ? ('（当前版本：v' + res.currentRevision + '）') : '';
+              if (btnReloadConfig) btnReloadConfig.hidden = false;
+              showStatus('err', '配置冲突，音频转写测试已拦截：' + (res.err || '配置已在其他页面被修改或清空') + curRevTag + '。可点击上方「重新加载配置」同步最新版本后再操作');
+              return;
+            }
+            const codeTag = (res && res.code) ? ('[' + res.code + '] ') : '';
+            showStatus('err', '音频转写测试失败：' + codeTag + ((res && res.err) || '请求失败'));
+            return;
+          }
+          const textPreview = (res.text && String(res.text).trim())
+            ? ('\n识别文本：' + String(res.text).trim())
+            : '\n（已发送静音测试音频，转写接口响应正常）';
+          showStatus(
+            'ok',
+            '音频转写测试成功！模型：' + (res.model || sttConfigSnap.sttModel) +
+            ' · 耗时：' + res.latencyMs + ' ms' + textPreview
+          );
+        } finally {
+          setBusy(false);
+        }
+      });
+    }
+
     if (btnSave) {
       btnSave.addEventListener('click', async function () {
         if (busy) return;
@@ -1140,32 +1731,72 @@
           showStatus('err', v.err);
           return;
         }
-        const saveConfig = Object.freeze(Object.assign({}, v.config));
+        if (sttMode === 'custom') {
+          const preSttEp = normalizeEndpointClient(inputSttBaseUrl ? inputSttBaseUrl.value : '');
+          if (preSttEp.ok) {
+            if (!sttKeyBoundOrigin && inputSttApiKey && inputSttApiKey.value && lastSttBaseExactOrigin && preSttEp.exactOrigin !== lastSttBaseExactOrigin) {
+              sttKeyBoundOrigin = lastSttBaseExactOrigin;
+            }
+            if (sttKeyBoundOrigin && preSttEp.exactOrigin !== sttKeyBoundOrigin) {
+              clearBoundSttKeyIfOriginChanged(preSttEp.exactOrigin, preSttEp.isLocal);
+              refreshSttPermissionBadge();
+            }
+            lastSttBaseExactOrigin = preSttEp.exactOrigin;
+          }
+        }
+        const sttV = readAndValidateSttForm(false);
+        if (!sttV.ok) {
+          if (sttV.needStt && sttDetails) sttDetails.open = true;
+          showStatus('err', sttV.err);
+          return;
+        }
+        const saveConfig = Object.freeze(Object.assign({}, v.config, sttV.sttConfig));
         const saveEp = Object.freeze(Object.assign({}, v.ep));
+        const saveSttEp = (sttV.validateNeeded && sttV.sttEp) ? Object.freeze(Object.assign({}, sttV.sttEp)) : null;
         setBusy(true);
         showStatus('', '');
         try {
-          const granted = await requestHostPermission(saveEp);
+          const permTargets = saveSttEp ? [saveEp, saveSttEp] : [saveEp];
+          const priorPermissions = getAllGrantedOrigins();
+          const granted = await requestHostPermissionsList(permTargets);
           await refreshPermissionBadge();
+          await refreshSttPermissionBadge();
           if (!granted) {
+            const denyTarget = saveSttEp && saveSttEp.originPattern !== saveEp.originPattern
+              ? (saveEp.originPattern + ' / ' + saveSttEp.originPattern)
+              : saveEp.originPattern;
             showStatus(
               'warn',
-              formatPermDeniedStatus(saveEp.originPattern, '配置未保存') +
+              formatPermDeniedStatus(denyTarget, '配置未保存') +
               (isEmbedded ? '（若侧栏内未弹出授权框，请点右上角「新标签页」在新窗口完成授权）' : '')
             );
             return;
           }
-          [saveEp.originPattern, saveEp.fallbackOriginPattern].forEach(function (pat) {
-            if (pat && savedOriginPatterns.indexOf(pat) < 0) {
-              savedOriginPatterns.push(pat);
-            }
-          });
           const res = await sendRuntimeMessage({
             type: 'SET_AI_CONFIG',
             config: saveConfig,
             expectedRevision: loadedRevision
           });
           if (!res || !res.ok) {
+            const prior = await priorPermissions;
+            const newOrigins = prior.ok ? permTargets.map(function (ep) { return ep.originPattern; })
+              .filter(function (pat) { return !prior.origins.includes(pat); }) : [];
+            if (newOrigins.length && res && res.ok === false) {
+              const [latest, clone] = await Promise.all([
+                sendRuntimeMessage({ type: 'GET_AI_CONFIG', includeSecret: false }),
+                sendRuntimeMessage({ type: 'GET_VOICE_CLONE_CONFIG' })
+              ]);
+              if (latest?.ok && clone?.ok) {
+                const current = [normalizeEndpointClient(latest.baseUrl), normalizeEndpointClient(latest.sttBaseUrl)];
+                const inUse = new Set(current.flatMap(function (ep) { return ep.ok ? [ep.originPattern, ep.fallbackOriginPattern] : []; }));
+                if (clone.origin) inUse.add(clone.origin + '/*');
+                if (latest.originPattern) inUse.add(latest.originPattern);
+                if (latest.sttOriginPattern) inUse.add(latest.sttOriginPattern);
+                await removeHostPermissions(newOrigins.filter(function (pat) { return !inUse.has(pat); }));
+                await refreshPermissionBadge();
+                await refreshSttPermissionBadge();
+              }
+            }
             if (res && res.code === 'CONFIG_CONFLICT') {
               const curRevTag = (res.currentRevision != null) ? ('（当前版本：v' + res.currentRevision + '）') : '';
               if (btnReloadConfig) btnReloadConfig.hidden = false;
@@ -1175,6 +1806,12 @@
             showStatus('err', '保存失败：' + ((res && res.err) || '未知错误'));
             return;
           }
+          for (const ep of permTargets) {
+            for (const pat of [ep.originPattern, ep.fallbackOriginPattern]) {
+              if (pat && !savedOriginPatterns.includes(pat)) savedOriginPatterns.push(pat);
+            }
+          }
+          if (saveSttEp) savedSttOriginPattern = saveSttEp.originPattern || savedSttOriginPattern;
           if (typeof res.revision === 'number' && Number.isFinite(res.revision)) {
             loadedRevision = res.revision;
             configLoaded = true;
@@ -1203,14 +1840,47 @@
             savedKeyMask = '';
             savedKeyOrigin = '';
             if (inputApiKey) {
-              inputApiKey.placeholder = '粘贴你的 API Key（如 sk-...）';
+              inputApiKey.placeholder = '粘贴你的自备 API Key（如 sk-...）';
             }
             syncKeyToggleBtnState();
           }
+          const curSttEp = saveSttEp || normalizeEndpointClient(saveConfig.sttBaseUrl || '');
+          if (saveConfig.sttMode === 'custom' && curSttEp.ok && (saveConfig.sttApiKey || sttHasKeyWithoutSecret)) {
+            const nextSttMask = (res && typeof res.sttKeyMask === 'string' && res.sttKeyMask)
+              ? res.sttKeyMask
+              : (saveConfig.sttApiKey ? maskApiKeyClient(saveConfig.sttApiKey) : (sttKeyMaskText || savedSttKeyMask || '****'));
+            if (inputSttApiKey) {
+              inputSttApiKey.value = '';
+              inputSttApiKey.placeholder = '已保存转写密钥（' + nextSttMask + '），留空沿用或输入新密钥覆盖';
+            }
+            resetSttApiKeyVisibility();
+            sttHasKeyWithoutSecret = true;
+            sttKeyMaskText = nextSttMask;
+            savedSttKeyExists = true;
+            savedSttKeyMask = nextSttMask;
+            savedSttKeyOrigin = curSttEp.exactOrigin;
+            sttKeyBoundOrigin = curSttEp.exactOrigin;
+          } else if (saveConfig.sttMode === 'reuse_main' || !saveConfig.sttApiKey) {
+            sttHasKeyWithoutSecret = false;
+            sttKeyMaskText = '';
+            sttKeyBoundOrigin = '';
+            savedSttKeyExists = false;
+            savedSttKeyMask = '';
+            savedSttKeyOrigin = '';
+            if (inputSttApiKey) {
+              inputSttApiKey.value = '';
+            }
+            syncSttModeUI();
+          }
+          lastSttBaseExactOrigin = (saveConfig.sttMode === 'custom' && curSttEp.ok) ? curSttEp.exactOrigin : '';
           lastBaseExactOrigin = saveEp.exactOrigin;
           await refreshPermissionBadge();
+          await refreshSttPermissionBadge();
+          const savedOriginsLabel = saveSttEp && saveSttEp.originPattern !== saveEp.originPattern
+            ? (saveEp.originPattern + ' 与 ' + saveSttEp.originPattern)
+            : saveEp.originPattern;
           if (isEmbedded) {
-            showStatus('ok', '已授权域名 ' + saveEp.originPattern + ' 并保存配置，正在返回主面板…');
+            showStatus('ok', '已授权域名 ' + savedOriginsLabel + ' 并保存配置，正在返回主面板…');
             notifyParentEmbedded({
               type: 'UH_AI_SETTINGS_SAVED',
               ok: true,
@@ -1218,7 +1888,7 @@
               originPattern: saveEp.originPattern || ''
             });
           } else {
-            showStatus('ok', '已授权域名 ' + saveEp.originPattern + ' 并保存配置！现在可以返回 Unipus 页面直接使用 AI 辅助功能。');
+            showStatus('ok', '已授权域名 ' + savedOriginsLabel + ' 并保存配置！现在可以返回 Unipus 页面直接使用 AI 辅助功能。');
           }
         } finally {
           setBusy(false);
@@ -1326,12 +1996,44 @@
         if (!ok || busy) return;
         setBusy(true);
         try {
-          const grantedRes = await getAllGrantedOrigins();
-          const toRevoke = (grantedRes.ok ? grantedRes.origins : []).concat(savedOriginPatterns);
+          const [grantedRes, cloneCfgRes] = await Promise.all([
+            getAllGrantedOrigins(),
+            sendRuntimeMessage({ type: 'GET_VOICE_CLONE_CONFIG' }, 3000)
+          ]);
+          const cloneOrigin = cloneCfgRes?.ok && cloneCfgRes.hasKey &&
+            /^https:\/\/([a-z0-9.-]+)(?::443)?\/?$/i.exec(String(cloneCfgRes.origin || ''));
+          const cloneHost = cloneOrigin ? cloneOrigin[1].toLowerCase() : '';
+          const cloneKnown = Boolean(cloneCfgRes?.ok && (cloneCfgRes.hasKey === false || cloneHost));
+          const isCloneOriginProtected = function (pat) {
+            if (cloneKnown && !cloneHost) return false;
+            const pattern = String(pat || '').toLowerCase();
+            if (pattern === '<all_urls>') return true;
+            const match = /^(?:https|\*):\/\/([^/]+)\//.exec(pattern);
+            if (!match) return false;
+            const host = match[1].replace(/:443$/, '');
+            if (host === '*') return true;
+            const suffix = host.startsWith('*.') ? host.slice(2) : '';
+            if (cloneKnown) return host === cloneHost || Boolean(suffix && (cloneHost === suffix || cloneHost.endsWith('.' + suffix)));
+            const service = 'maas.aliyuncs.com';
+            return host.endsWith('.' + service) || host === service || Boolean(suffix && (suffix === service || service.endsWith('.' + suffix)));
+          };
+          const rawRevoke = (grantedRes.ok ? grantedRes.origins : []).concat(savedOriginPatterns);
+          if (savedSttOriginPattern) {
+            rawRevoke.push(savedSttOriginPattern);
+          }
           const curEp = normalizeEndpointClient(inputBaseUrl ? inputBaseUrl.value : '');
           if (curEp.ok) {
-            toRevoke.push(curEp.originPattern, curEp.fallbackOriginPattern);
+            rawRevoke.push(curEp.originPattern, curEp.fallbackOriginPattern);
           }
+          const curSttEp = normalizeEndpointClient(inputSttBaseUrl ? inputSttBaseUrl.value : '');
+          if (curSttEp.ok) {
+            rawRevoke.push(curSttEp.originPattern, curSttEp.fallbackOriginPattern);
+          }
+          // 保护已保存的声音克隆百炼业务空间域名授权，防止清空主 AI 配置时误撤声音克隆权限
+          const toRevoke = rawRevoke.filter(function (pat) {
+            return Boolean(pat) && !isCloneOriginProtected(pat);
+          });
+          const deferredCloneOrigins = !cloneKnown && rawRevoke.some(isCloneOriginProtected);
 
           const res = await sendRuntimeMessage({
             type: 'SET_AI_CONFIG',
@@ -1359,11 +2061,16 @@
           if (postGrantedRes.ok && Array.isArray(postGrantedRes.origins)) {
             for (let i = 0; i < postGrantedRes.origins.length; i++) {
               const p = postGrantedRes.origins[i];
-              if (p && !isProtectedOriginPattern(p) && remainingCustom.indexOf(p) < 0) {
+              if (p && !isProtectedOriginPattern(p) && !isCloneOriginProtected(p) && remainingCustom.indexOf(p) < 0) {
                 remainingCustom.push(p);
               }
             }
           }
+          try {
+            if (typeof window !== 'undefined' && typeof window.dispatchEvent === 'function' && typeof Event === 'function') {
+              window.dispatchEvent(new Event('uh-permissions-updated'));
+            }
+          } catch (eEv) { /* ignore */ }
           const failedList = (permRes && Array.isArray(permRes.failed)) ? permRes.failed.slice() : [];
           for (let i = 0; i < remainingCustom.length; i++) {
             if (failedList.indexOf(remainingCustom[i]) < 0) {
@@ -1371,6 +2078,7 @@
             }
           }
           savedOriginPatterns = failedList.slice();
+          savedSttOriginPattern = '';
           hasKeyWithoutSecret = false;
           keyMaskText = '';
           keyBoundOrigin = '';
@@ -1378,12 +2086,20 @@
           savedKeyMask = '';
           savedKeyOrigin = '';
           lastBaseExactOrigin = '';
+          sttMode = 'custom';
+          sttHasKeyWithoutSecret = false;
+          sttKeyMaskText = '';
+          sttKeyBoundOrigin = '';
+          savedSttKeyExists = false;
+          savedSttKeyMask = '';
+          savedSttKeyOrigin = '';
+          lastSttBaseExactOrigin = '';
 
           if (inputBaseUrl) inputBaseUrl.value = '';
           if (inputApiKey) {
             inputApiKey.value = '';
             inputApiKey.type = 'password';
-            inputApiKey.placeholder = '粘贴你的 API Key（如 sk-...）';
+            inputApiKey.placeholder = '粘贴你的自备 API Key（如 sk-...）';
           }
           syncKeyToggleBtnState();
           if (inputModel) inputModel.value = '';
@@ -1391,8 +2107,21 @@
           if (inputCustomPrompt) inputCustomPrompt.value = '';
           if (advancedDetails) advancedDetails.open = false;
 
+          if (inputSttEnabled) inputSttEnabled.checked = false;
+          if (inputSttBaseUrl) inputSttBaseUrl.value = '';
+          if (inputSttModel) inputSttModel.value = '';
+          if (inputSttApiKey) {
+            inputSttApiKey.value = '';
+            inputSttApiKey.type = 'password';
+          }
+          if (sttDetails) sttDetails.open = false;
+          syncSttStatusHint();
+          syncSttModeUI();
+          syncSttPresetHighlight();
+
           syncPresetHighlight();
           await refreshPermissionBadge();
+          await refreshSttPermissionBadge();
           if (failedList.length > 0) {
             showStatus(
               'warn',
@@ -1405,6 +2134,8 @@
               'warn',
               '已清空 AI 密钥配置，但读取浏览器已授权域名列表失败，部分历史自定义域名权限可能未能完全撤销（请在浏览器扩展权限设置中核对）。'
             );
+          } else if (deferredCloneOrigins) {
+            showStatus('warn', '已清空 AI 配置。未能读取声音克隆连接，已保留可能供克隆使用的域名权限。连接恢复后可再次清理。');
           } else {
             showStatus('ok', '已清空 AI 配置并撤销全部自定义 AI 域名授权（原有 Unipus 等核心域名权限不受影响）。');
           }
@@ -1450,6 +2181,23 @@
         });
       } else if (res.originPattern && savedOriginPatterns.indexOf(res.originPattern) < 0) {
         savedOriginPatterns.push(res.originPattern);
+      }
+
+      const sttEp = normalizeEndpointClient(res.sttBaseUrl || '');
+      if (sttEp.ok) {
+        [sttEp.originPattern, sttEp.fallbackOriginPattern].forEach(function (pat) {
+          if (pat && savedOriginPatterns.indexOf(pat) < 0) {
+            savedOriginPatterns.push(pat);
+          }
+        });
+        savedSttOriginPattern = sttEp.originPattern || savedSttOriginPattern;
+      } else if (res.sttOriginPattern) {
+        if (savedOriginPatterns.indexOf(res.sttOriginPattern) < 0) {
+          savedOriginPatterns.push(res.sttOriginPattern);
+        }
+        savedSttOriginPattern = res.sttOriginPattern;
+      } else if (isManualReload) {
+        savedSttOriginPattern = '';
       }
 
       if (userInteracted && !isManualReload) {
@@ -1507,6 +2255,50 @@
         advancedDetails.open = true;
       }
       refreshPermissionBadge();
+
+      if (inputSttEnabled && (typeof res.sttEnabled === 'boolean' || isManualReload)) {
+        inputSttEnabled.checked = Boolean(res.sttEnabled);
+      }
+      if (res.sttMode === 'reuse_main' || res.sttMode === 'custom' || isManualReload) {
+        sttMode = (res.sttMode === 'reuse_main') ? 'reuse_main' : 'custom';
+      }
+      if (inputSttBaseUrl && (res.sttBaseUrl || isManualReload)) {
+        inputSttBaseUrl.value = res.sttBaseUrl || '';
+      }
+      if (inputSttModel && (res.sttModel || isManualReload)) {
+        inputSttModel.value = res.sttModel || '';
+      }
+      if (inputSttApiKey) {
+        inputSttApiKey.value = '';
+        if (isManualReload) {
+          inputSttApiKey.type = 'password';
+        }
+        if (res.sttHasKey || res.sttKeyMask) {
+          sttHasKeyWithoutSecret = true;
+          sttKeyMaskText = res.sttKeyMask || '****';
+        } else {
+          sttHasKeyWithoutSecret = false;
+          sttKeyMaskText = '';
+        }
+      }
+      sttKeyBoundOrigin = (res.sttHasKey || res.sttKeyMask)
+        ? (sttEp.ok ? sttEp.exactOrigin : String(res.sttExactOrigin || '').toLowerCase())
+        : '';
+      lastSttBaseExactOrigin = sttEp.ok ? sttEp.exactOrigin : String(res.sttExactOrigin || '').toLowerCase();
+      if (res.sttHasKey || res.sttKeyMask) {
+        savedSttKeyExists = true;
+        savedSttKeyMask = sttKeyMaskText;
+        savedSttKeyOrigin = sttKeyBoundOrigin;
+      } else {
+        savedSttKeyExists = false;
+        savedSttKeyMask = '';
+        savedSttKeyOrigin = '';
+      }
+      syncSttStatusHint();
+      syncSttModeUI();
+      syncSttPresetHighlight();
+      refreshSttPermissionBadge();
+
       if (isManualReload) {
         userInteracted = false;
         showStatus('ok', '已重新加载最新配置（当前版本：v' + loadedRevision + '）。');
@@ -1529,6 +2321,10 @@
     reloadConfigFromBg(false);
 
     syncModelDetectHint();
+    syncSttStatusHint();
+    syncSttModeUI();
+    syncSttPresetHighlight();
+    refreshSttPermissionBadge();
   }
 
   if (typeof document !== 'undefined') {

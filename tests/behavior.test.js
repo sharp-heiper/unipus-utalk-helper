@@ -718,11 +718,32 @@ class MockResponse {
   }
 }
 
+function mockMediaStream(chunks, hooks = {}) {
+  let index = 0;
+  return {
+    getReader() {
+      return {
+        async read() {
+          if (hooks.onRead) hooks.onRead();
+          return index < chunks.length ? { done: false, value: chunks[index++] } : { done: true };
+        },
+        async cancel() { if (hooks.onCancel) hooks.onCancel(); },
+        releaseLock() {},
+      };
+    },
+  };
+}
+
 function mockFinalSubmitReceipt(clickTime, details) {
   return Object.assign({
     requestId: 'mock-final-submit', startedAt: clickTime + 1, t: clickTime + 2,
     receiptKind: 'submit', isSubmitLike: true, method: 'POST', ok: true, statusCode: 200
   }, details);
+}
+
+function mockSaveReceipt(fillTime, details) {
+  return Object.assign({ requestId: details.path, startedAt: fillTime + 1, t: fillTime + 2,
+    receiptKind: 'save', method: 'POST', ok: true, statusCode: 200 }, details);
 }
 
 /* ==================== 沙箱加载器 ==================== */
@@ -747,7 +768,7 @@ function loadBackgroundSandbox(opts) {
     runtime: {
       id: 'ext-test-id',
       lastError: null,
-      getManifest: () => ({ version: '3.5.12' }),
+      getManifest: () => ({ version: '3.6.0' }),
       getURL: (p) => 'chrome-extension://ext-test-id/' + String(p || ''),
       onMessage: { addListener: (fn) => { listeners.onMessage = fn; } }
     },
@@ -873,6 +894,15 @@ function loadBackgroundSandbox(opts) {
     countSpeakingWords,
     inferSpeakingWordBudget,
     trimSpeakingAnswerToBudget,
+    DEFAULT_AI_CONFIG: typeof DEFAULT_AI_CONFIG !== 'undefined' ? DEFAULT_AI_CONFIG : undefined,
+    sanitizeAiConfig: typeof sanitizeAiConfig !== 'undefined' ? sanitizeAiConfig : undefined,
+    normalizeSttEndpoint: typeof normalizeSttEndpoint !== 'undefined' ? normalizeSttEndpoint : undefined,
+    buildSilentTestWavBytes: typeof buildSilentTestWavBytes !== 'undefined' ? buildSilentTestWavBytes : undefined,
+    validateSttConfigForRequest: typeof validateSttConfigForRequest !== 'undefined' ? validateSttConfigForRequest : undefined,
+    requestAudioTranscription: typeof requestAudioTranscription !== 'undefined' ? requestAudioTranscription : undefined,
+    handleAiSttTest: typeof handleAiSttTest !== 'undefined' ? handleAiSttTest : undefined,
+    handleTranscribeAudio: typeof handleTranscribeAudio !== 'undefined' ? handleTranscribeAudio : undefined,
+    extractMultiChoiceLetters: typeof extractMultiChoiceLetters !== 'undefined' ? extractMultiChoiceLetters : undefined,
     getAiCfgVersion: () => aiCfgVersion,
     getAiReqCfgVersion: () => aiReqCfgVersion
   })`, ctx);
@@ -891,6 +921,7 @@ function loadAiSettingsSandbox(opts) {
   const elements = {
     versionBadge: h('span', { id: 'version-badge' }),
     btnThemeToggle: h('button', { id: 'btn-theme-toggle', type: 'button' }),
+    btnVoiceClone: h('button', { id: 'btn-voice-clone', type: 'button' }),
     presetGrid,
     inputBaseUrl: h('input', { id: 'input-base-url', type: 'text' }),
     inputApiKey: h('input', { id: 'input-api-key', type: 'password' }),
@@ -911,7 +942,30 @@ function loadAiSettingsSandbox(opts) {
     btnTest: h('button', { id: 'btn-test', type: 'button' }),
     btnReloadConfig: h('button', { id: 'btn-reload-config', type: 'button', hidden: true }),
     btnClear: h('button', { id: 'btn-clear', type: 'button' }),
-    clearConfirmModal: h('dialog', { id: 'clear-confirm-modal' })
+    clearConfirmModal: h('dialog', { id: 'clear-confirm-modal' }),
+    ...(o.withSttElements ? {
+      sttDetails: h('details', { id: 'stt-details' }),
+      sttStatusHint: h('div', { id: 'stt-status-hint' }),
+      inputSttEnabled: h('input', { id: 'input-stt-enabled', type: 'checkbox' }),
+      sttPresetGrid: h('div', { id: 'stt-preset-grid' }, [
+        h('button', { class: 'preset-chip', 'data-stt-preset': 'siliconflow', type: 'button', text: '硅基流动' }),
+        h('button', { class: 'preset-chip', 'data-stt-preset': 'groq', type: 'button', text: 'Groq' }),
+        h('button', { class: 'preset-chip', 'data-stt-preset': 'reuse_main', type: 'button', text: '复用主 AI' }),
+        h('button', { class: 'preset-chip', 'data-stt-preset': 'openai_stt', type: 'button', text: 'OpenAI Whisper' }),
+        h('button', { class: 'preset-chip', 'data-stt-preset': 'qwen_stt', type: 'button', text: 'Qwen ASR' }),
+        h('button', { class: 'preset-chip', 'data-stt-preset': 'local_whisper', type: 'button', text: '本机 Whisper' }),
+        h('button', { class: 'preset-chip', 'data-stt-preset': 'custom', type: 'button', text: '自定义' })
+      ]),
+      inputSttBaseUrl: h('input', { id: 'input-stt-base-url', type: 'text' }),
+      inputSttModel: h('input', { id: 'input-stt-model', type: 'text' }),
+      inputSttApiKey: h('input', { id: 'input-stt-api-key', type: 'password' }),
+      btnToggleSttKey: h('button', { id: 'btn-toggle-stt-key', type: 'button', text: '显示' }),
+      sttPermBadge: h('span', { id: 'stt-perm-badge' }),
+      sttLocalNote: h('div', { id: 'stt-local-note' }),
+      sttKeyHint: h('div', { id: 'stt-key-hint' }),
+      sttModeNote: h('div', { id: 'stt-mode-note' }),
+      btnTestStt: h('button', { id: 'btn-test-stt', type: 'button' })
+    } : {})
   };
   Object.keys(elements).forEach((k) => root.appendChild(elements[k]));
 
@@ -923,36 +977,99 @@ function loadAiSettingsSandbox(opts) {
     return { ok: true, reply: 'OK', latencyMs: 12 };
   });
 
+  const grantedSet = Array.isArray(o.grantedOrigins) ? new Set(o.grantedOrigins) : null;
+  const removedOrigins = new Set();
+  const winListeners = Object.create(null);
+
   const chromeMock = {
     runtime: {
       lastError: null,
-      getManifest: () => ({ version: '3.5.12' }),
+      getManifest: () => ({ version: '3.6.0' }),
+      getURL: (path) => 'chrome-extension://ext-test-id/' + path,
       sendMessage: (msg, cb) => {
         sentMessages.push(msg);
         Promise.resolve(runtimeHandler(msg)).then((res) => { if (cb) cb(res); });
       },
       onMessage: { addListener: (fn) => { if (typeof fn === 'function') runtimeListeners.push(fn); } }
     },
+    tabs: { create: async ({ url }) => { if (o.onOpenTab) o.onOpenTab(url); } },
     permissions: {
-      contains: (_p, cb) => { if (cb) cb(true); return Promise.resolve(true); },
+      contains: (p, cb) => {
+        const list = (p && Array.isArray(p.origins)) ? p.origins : [];
+        let ok = true;
+        if (grantedSet) {
+          ok = list.every((origin) => grantedSet.has(origin));
+        } else if (removedOrigins.size && list.length) {
+          ok = list.every((origin) => !removedOrigins.has(origin));
+        }
+        if (cb) cb(ok);
+        return Promise.resolve(ok);
+      },
       request: (p, cb) => {
+        const origins = (p && Array.isArray(p.origins)) ? p.origins : [];
         if (typeof o.onPermissionRequest === 'function') {
           Promise.resolve(o.onPermissionRequest(p)).then((ok) => {
+            if (ok) {
+              origins.forEach((orig) => {
+                removedOrigins.delete(orig);
+                if (grantedSet) grantedSet.add(orig);
+              });
+            }
             if (cb) cb(!!ok);
           });
           return;
         }
+        origins.forEach((orig) => {
+          removedOrigins.delete(orig);
+          if (grantedSet) grantedSet.add(orig);
+        });
         if (cb) cb(true);
       },
-      getAll: (cb) => { if (cb) cb({ origins: [] }); }
+      getAll: (cb) => {
+        let origins = [];
+        if (typeof o.permissionsGetAll === 'function') {
+          const custom = o.permissionsGetAll();
+          origins = Array.isArray(custom && custom.origins) ? custom.origins.filter((orig) => !removedOrigins.has(orig)) : [];
+        } else if (grantedSet) {
+          origins = Array.from(grantedSet);
+        }
+        const res = { origins };
+        if (cb) cb(res);
+        return Promise.resolve(res);
+      },
+      remove: (p, cb) => {
+        const origins = (p && Array.isArray(p.origins)) ? p.origins.slice() : [];
+        origins.forEach((orig) => {
+          removedOrigins.add(orig);
+          if (grantedSet) grantedSet.delete(orig);
+        });
+        const customRes = typeof o.onPermissionRemove === 'function' ? o.onPermissionRemove(p) : true;
+        const ok = customRes !== false;
+        if (cb) cb(ok);
+        return Promise.resolve(ok);
+      }
     }
   };
 
   const win = {
     location: { search: '' },
     matchMedia: () => ({ matches: false, addEventListener: () => {} }),
-    addEventListener: () => {},
-    removeEventListener: () => {},
+    addEventListener: (type, fn) => {
+      const t = String(type || '');
+      if (!winListeners[t]) winListeners[t] = [];
+      if (typeof fn === 'function' && winListeners[t].indexOf(fn) < 0) winListeners[t].push(fn);
+    },
+    removeEventListener: (type, fn) => {
+      const t = String(type || '');
+      if (!winListeners[t]) return;
+      winListeners[t] = winListeners[t].filter((f) => f !== fn);
+    },
+    dispatchEvent: (ev) => {
+      const evt = ev && typeof ev === 'object' ? ev : { type: String(ev || '') };
+      const list = winListeners[String(evt.type || '')];
+      if (Array.isArray(list)) list.slice().forEach((fn) => fn.call(win, evt));
+      return true;
+    },
     setTimeout,
     clearTimeout
   };
@@ -963,6 +1080,7 @@ function loadAiSettingsSandbox(opts) {
     localStorage: createStorage(),
     chrome: chromeMock,
     URL,
+    Event: typeof Event !== 'undefined' ? Event : class { constructor(t, p) { Object.assign(this, { type: t }, p); } },
     atob: typeof atob === 'function' ? atob : ((s) => Buffer.from(String(s || ''), 'base64').toString('binary')),
     btoa: typeof btoa === 'function' ? btoa : ((s) => Buffer.from(String(s || ''), 'binary').toString('base64')),
     crypto: crypto.webcrypto,
@@ -1022,7 +1140,7 @@ function loadOnboardingSandbox(opts) {
   const chromeMock = {
     runtime: {
       lastError: null,
-      getManifest: () => ({ version: '3.5.12' }),
+      getManifest: () => ({ version: '3.6.0' }),
       sendMessage: (msg, cb) => {
         sentMessages.push(msg);
         Promise.resolve(runtimeHandler(msg)).then((res) => { if (cb) cb(res); });
@@ -1133,6 +1251,8 @@ function loadContentSandbox(opts) {
       get captureDomResultSnapshot() { return typeof captureDomResultSnapshot !== 'undefined' ? captureDomResultSnapshot : undefined; },
       get readPageStepInfo() { return typeof readPageStepInfo !== 'undefined' ? readPageStepInfo : undefined; },
       get findBestQuizContainer() { return typeof findBestQuizContainer !== 'undefined' ? findBestQuizContainer : undefined; },
+       get pickNextSequentialUnlockedLeaf() { return pickNextSequentialUnlockedLeaf; },
+       get seekCourseVideoToEnd() { return seekCourseVideoToEnd; },
       get syncCourseScanIncremental() { return typeof syncCourseScanIncremental !== 'undefined' ? syncCourseScanIncremental : undefined; },
       get writeCourseScanCache() { return typeof writeCourseScanCache !== 'undefined' ? writeCourseScanCache : undefined; },
       get readCourseScanCache() { return typeof readCourseScanCache !== 'undefined' ? readCourseScanCache : undefined; },
@@ -1183,6 +1303,7 @@ function loadContentSandbox(opts) {
       get uiHint() { return typeof uiHint !== 'undefined' ? uiHint : undefined; },
       get runOrigAudioMode() { return typeof runOrigAudioMode !== 'undefined' ? runOrigAudioMode : undefined; },
       get runSynthApi() { return typeof runSynthApi !== 'undefined' ? runSynthApi : undefined; },
+      get cloneApprovalForClick() { return cloneApprovalForClick; },
       get pickRetryVoiceProfile() { return typeof pickRetryVoiceProfile !== 'undefined' ? pickRetryVoiceProfile : undefined; },
       get retestSingleQuestion() { return typeof retestSingleQuestion !== 'undefined' ? retestSingleQuestion : undefined; },
       get runAuditCheck() { return typeof runAuditCheck !== 'undefined' ? runAuditCheck : undefined; },
@@ -1267,6 +1388,28 @@ function loadContentSandbox(opts) {
       get clickNavElWithRetry() { return typeof clickNavElWithRetry !== 'undefined' ? clickNavElWithRetry : undefined; },
       get getAudioB64() { return typeof getAudioB64 !== 'undefined' ? getAudioB64 : undefined; },
       get continuousCompletedCount() { return typeof continuousCompletedCount !== 'undefined' ? continuousCompletedCount : undefined; },
+      get maybeAttachListeningTranscript() { return typeof maybeAttachListeningTranscript !== 'undefined' ? maybeAttachListeningTranscript : undefined; },
+      get captureExerciseMaterialScreenshot() { return typeof captureExerciseMaterialScreenshot !== 'undefined' ? captureExerciseMaterialScreenshot : undefined; },
+      get enrichAiPayloadMedia() { return typeof enrichAiPayloadMedia !== 'undefined' ? enrichAiPayloadMedia : undefined; },
+      get applyVisionVerificationResultToPayload() { return typeof applyVisionVerificationResultToPayload !== 'undefined' ? applyVisionVerificationResultToPayload : undefined; },
+      get resolveEffectiveMaterialState() { return typeof resolveEffectiveMaterialState !== 'undefined' ? resolveEffectiveMaterialState : undefined; },
+      get collectObjectiveChoiceBlocks() { return typeof collectObjectiveChoiceBlocks !== 'undefined' ? collectObjectiveChoiceBlocks : undefined; },
+      get evalAndInjectSpeakingOpenPage() { return typeof evalAndInjectSpeakingOpenPage !== 'undefined' ? evalAndInjectSpeakingOpenPage : undefined; },
+      get applySpeakingOpenToPage() { return typeof applySpeakingOpenToPage !== 'undefined' ? applySpeakingOpenToPage : undefined; },
+      get aiConfigState() { return typeof aiConfigState !== 'undefined' ? aiConfigState : undefined; },
+      get uiVoice() { return typeof uiVoice !== 'undefined' ? uiVoice : undefined; },
+      get uiRate() { return typeof uiRate !== 'undefined' ? uiRate : undefined; },
+      get uiPitch() { return typeof uiPitch !== 'undefined' ? uiPitch : undefined; },
+      get uiVoiceCloneHint() { return typeof uiVoiceCloneHint !== 'undefined' ? uiVoiceCloneHint : undefined; },
+      get VOICES() { return typeof VOICES !== 'undefined' ? VOICES : undefined; },
+      get voiceGet() { return typeof voiceGet !== 'undefined' ? voiceGet : undefined; },
+      get voiceSet() { return typeof voiceSet !== 'undefined' ? voiceSet : undefined; },
+      get getRunVoiceProfile() { return typeof getRunVoiceProfile !== 'undefined' ? getRunVoiceProfile : undefined; },
+      get pickRetryVoiceProfile() { return typeof pickRetryVoiceProfile !== 'undefined' ? pickRetryVoiceProfile : undefined; },
+      get refreshVoiceCloneState() { return typeof refreshVoiceCloneState !== 'undefined' ? refreshVoiceCloneState : undefined; },
+      get resolveBasicMode() { return typeof resolveBasicMode !== 'undefined' ? resolveBasicMode : undefined; },
+      get syncAiBaseInfo() { return typeof syncAiBaseInfo !== 'undefined' ? syncAiBaseInfo : undefined; },
+      get ttsRequest() { return typeof ttsRequest !== 'undefined' ? ttsRequest : undefined; },
       resetArchiveRestoreForTest() { if (typeof archiveRestoredOnce !== 'undefined') archiveRestoredOnce = false; },
       get lastPeekedDropdownOptions() { return typeof lastPeekedDropdownOptions !== 'undefined' ? lastPeekedDropdownOptions : undefined; },
       setLastPeekedDropdownOptions(v) { if (typeof lastPeekedDropdownOptions !== 'undefined') lastPeekedDropdownOptions = v; },
@@ -1294,6 +1437,11 @@ function loadContentSandbox(opts) {
       get getPendingScannedItems() { return typeof getPendingScannedItems !== 'undefined' ? getPendingScannedItems : undefined; },
       get stopContinuousRun() { return typeof stopContinuousRun !== 'undefined' ? stopContinuousRun : undefined; },
       get finalizeSpeakingRecordMultiPageAndSubmit() { return typeof finalizeSpeakingRecordMultiPageAndSubmit !== 'undefined' ? finalizeSpeakingRecordMultiPageAndSubmit : undefined; },
+      setSpeakingPageFixture(assessPage, writePages) {
+        runSynthApi = assessPage;
+        injectMultiPageSpeakingBatch = writePages;
+      },
+      markAssessedPage(batch) { markMultiPageStepCompleted(batch.pageNum, null, batch); },
       get enterReviewForOrigAudio() { return typeof enterReviewForOrigAudio !== 'undefined' ? enterReviewForOrigAudio : undefined; },
       get sendAiFreeChat() { return typeof sendAiFreeChat !== 'undefined' ? sendAiFreeChat : undefined; },
       get isPanelHiddenForIdleScan() { return typeof isPanelHiddenForIdleScan !== 'undefined' ? isPanelHiddenForIdleScan : undefined; },
@@ -1319,7 +1467,25 @@ function loadContentSandbox(opts) {
       get aborted() { return typeof aborted !== 'undefined' ? aborted : undefined; },
       setAbortedForTest(v) { if (typeof aborted !== 'undefined') aborted = !!v; },
       getStepText() { return typeof uiStepLabel !== 'undefined' && uiStepLabel ? uiStepLabel.textContent : ''; },
-      getCurSecKey() { return typeof curSecKey === 'function' ? curSecKey() : ''; }
+      getCurSecKey() { return typeof curSecKey === 'function' ? curSecKey() : ''; },
+      get effectiveSpeakingRetryMin() { return typeof effectiveSpeakingRetryMin !== 'undefined' ? effectiveSpeakingRetryMin : undefined; },
+      get qSignature() { return typeof qSignature !== 'undefined' ? qSignature : undefined; },
+      get ttsCacheKey() { return typeof ttsCacheKey !== 'undefined' ? ttsCacheKey : undefined; },
+      get synthAndDecodeQuestion() { return typeof synthAndDecodeQuestion !== 'undefined' ? synthAndDecodeQuestion : undefined; },
+      get clearAllHelperLocalData() { return typeof clearAllHelperLocalData !== 'undefined' ? clearAllHelperLocalData : undefined; },
+      get resetAllHelperData() { return typeof clearAllHelperLocalData !== 'undefined' ? clearAllHelperLocalData : undefined; },
+      get readQCache() { return typeof readQCache !== 'undefined' ? readQCache : undefined; },
+      get writeQCacheItem() { return typeof writeQCacheItem !== 'undefined' ? writeQCacheItem : undefined; },
+      get doesQCacheItemMatchDomLi() { return typeof doesQCacheItemMatchDomLi !== 'undefined' ? doesQCacheItemMatchDomLi : undefined; },
+      get getSpeakingDomStemKey() { return typeof getSpeakingDomStemKey !== 'undefined' ? getSpeakingDomStemKey : undefined; },
+      get uiProfileCache() { return typeof uiProfileCache !== 'undefined' ? uiProfileCache : undefined; },
+      get uiAiCfgFrame() { return typeof uiAiCfgFrame !== 'undefined' ? uiAiCfgFrame : undefined; },
+      get aiCfgPopoutBtn() { return typeof aiCfgPopoutBtn !== 'undefined' ? aiCfgPopoutBtn : undefined; },
+      get openVoiceClonePage() { return typeof openVoiceClonePage !== 'undefined' ? openVoiceClonePage : undefined; },
+      get openAiSettingsPage() { return typeof openAiSettingsPage !== 'undefined' ? openAiSettingsPage : undefined; },
+      get voiceCloneState() { return typeof voiceCloneState !== 'undefined' ? voiceCloneState : undefined; },
+      ttsAudioCacheSize() { return typeof ttsAudioCache !== 'undefined' ? ttsAudioCache.size : 0; },
+      ttsAudioCacheKeys() { return typeof ttsAudioCache !== 'undefined' ? Array.from(ttsAudioCache.keys()) : []; }
     };
   `;
   const lastEndIdx = src.lastIndexOf('})();');
@@ -1337,7 +1503,7 @@ function loadContentSandbox(opts) {
     runtime: {
       id: 'ext-test-id',
       lastError: null,
-      getManifest: () => ({ version: '3.5.12' }),
+      getManifest: () => ({ version: '3.6.0' }),
       getURL: (p) => 'chrome-extension://ext-test-id/' + String(p || ''),
       sendMessage: (msg, cb) => {
         runtimeCalls.push(msg);
@@ -1431,7 +1597,15 @@ function loadContentSandbox(opts) {
     MouseEvent: class { constructor(t, p) { Object.assign(this, { type: t }, p); } },
     KeyboardEvent: class { constructor(t, p) { Object.assign(this, { type: t }, p); } },
     Event: class { constructor(t, p) { Object.assign(this, { type: t }, p); } },
-    URL,
+    URL: class SandboxURL extends URL {
+      get origin() {
+        const base = super.origin;
+        if ((!base || base === 'null') && (this.protocol === 'chrome-extension:' || this.protocol === 'extension:') && this.host) {
+          return this.protocol + '//' + this.host;
+        }
+        return base;
+      }
+    },
     atob: typeof atob === 'function' ? atob : ((s) => Buffer.from(String(s || ''), 'base64').toString('binary')),
     btoa: typeof btoa === 'function' ? btoa : ((s) => Buffer.from(String(s || ''), 'binary').toString('base64')),
     crypto: crypto.webcrypto,
@@ -2602,13 +2776,13 @@ test('17.submit_confirm_three_states: 无关200不判成功、按钮消失无结
     assert.strictEqual(okPartialDraft, false, '4 题无提交页仅 1 条新草稿且无保存回执必须停在待核对');
     assert.ok(api.getStepText().includes('待核对') && api.getStepText().includes('1/4'), '应明确提示仅检出 1/4 题新草稿并停在待核对');
 
-    // 补齐 4 条新草稿后应确认为平台已保存
+    // 即使本地 4 条草稿齐全，末页仍需平台确认。
     localStore.setItem('course-v1:Test+T1+2025-stu1-userstate.u1g1', JSON.stringify({
       p_1: { c_1: 'd1', c_2: 'd2', c_3: 'd3', c_4: 'd4' }
     }));
     const okAllDrafts = await api.submitAiPage(null, 'short_answer', { expectedCount: 4, appliedCount: 4, preDraftSnap: emptyDraftSnap });
-    assert.strictEqual(okAllDrafts, true, '4 条草稿全部新写入保存时应确认成功');
-    assert.ok(api.getStepText().includes('平台已保存（本次新保存 4/4 题）'));
+    assert.strictEqual(okAllDrafts, false);
+    assert.match(api.getStepText(), /待核对.*草稿 4\/4.*回执/);
   } finally {
     cleanup();
   }
@@ -3058,10 +3232,10 @@ test('23.screenshot_and_ax_subtree: 无题区容器截图直接返回空串不�
 });
 
 // 24. 版本号一致性校验
-test('24.version_3512_consistency: manifest.json 与 package.json 版本号均为 3.5.12 且文档同步', () => {
+test('24.version_360_consistency: manifest.json 与 package.json 版本号均为 3.6.0 且文档同步', () => {
   const manifest = JSON.parse(readSource('manifest.json'));
   const pkg = JSON.parse(readSource('package.json'));
-  assert.strictEqual(manifest.version, '3.5.12');
+  assert.strictEqual(manifest.version, '3.6.0');
   assert.strictEqual(pkg.version, manifest.version);
   for (const filename of ['README.md', 'onboarding.html', 'onboarding.js', 'ai-settings.html', 'ai-settings.js', 'content.js']) {
     assert.ok(readSource(filename).includes('v' + manifest.version), filename + ' 版本号必须同步');
@@ -3154,8 +3328,9 @@ test('25.submit_confirm_v352_four_scenarios: 旧草稿/GET200/旧分数均不确
     rootCont.appendChild(stepEl);
     doc.body.appendChild(rootCont);
 
-    curReceipts = [{ isSubmitLike: true, method: 'POST', ok: false, statusCode: 500, path: '/api/exercise/save', t: Date.now() }];
-    const okMultiErr = await api.submitAiPage(null, 'short_answer', { expectedCount: 4, appliedCount: 4 });
+    const fillStartTs = Date.now();
+    curReceipts = [mockSaveReceipt(fillStartTs, { ok: false, statusCode: 500, path: '/api/exercise/save' })];
+    const okMultiErr = await api.submitAiPage(null, 'short_answer', { expectedCount: 4, appliedCount: 4, fillStartTs });
     assert.strictEqual(okMultiErr, false, '多页 1/2 收到明确保存失败回执必须停在待核对返回 false');
     assert.ok(api.getStepText().includes('待核对'), '状态栏必须提示待核对');
     assert.strictEqual(nextClicked, false, '保存失败回执下绝不能触发多页自动翻页');
@@ -4160,7 +4335,7 @@ test('36.bg_security_cache_and_pack: AI_TEST发送方门禁、视觉不支持跨
     }))
   );
   const entryNames = packMod.readZipEntryNames(zipBuf);
-  assert.deepStrictEqual(entryNames, packMod.WHITELIST_FILES, '生成的 ZIP 中央目录条目必须与 9 项运行白名单完全一致');
+  assert.deepStrictEqual(entryNames, packMod.WHITELIST_FILES, '生成的 ZIP 中央目录条目必须与运行白名单完全一致');
 });
 
 test('37.ai_settings_save_clears_plaintext_and_unifies_mask: 保存密钥后清空明文、复位密码框并统一前4后4掩码', async () => {
@@ -4823,7 +4998,7 @@ test('40.multipage_speaking_record_stepinfo_offsets_and_continuous', async () =>
     assert.ok(api.uiBtn.textContent.includes('4/4'), '多页跟读主按钮文案应展示当前分页进度 4/4');
 
     const okFromLast = await api.runStageA(96);
-    assert.strictEqual(okFromLast, true, '未配置 AI 接口的基础模式从 4/4 启动也必须自动回跳补完 1..3/4 并提交成功');
+    assert.strictEqual(okFromLast, true, '基础模式从 4/4 启动并补齐前页：' + api.getStepText() + ' ' + api.uiMsg.textContent);
     assert.strictEqual(submittedCount, 1, '必须点击 4/4 提交按钮完成提交');
     for (let slot = 0; slot < 12; slot++) {
       assert.ok(answerList[slot] && answerList[slot].isDone, 'answerList[' + slot + '] 必须完整写入，不得错位或漏题');
@@ -4884,7 +5059,7 @@ test('41.save_receipt_all_targets_and_archive_hydrate_clear_race', async () => {
     onRuntimeMessage: async (msg) => {
       if (msg.type === 'GET_ONBOARD_STATE') return { ok: true, ack: true, guide: true };
       if (msg.type === 'GET_AI_CONFIG') return { ok: true, configured: true, hostGranted: true, model: 'test-model' };
-      if (msg.type === 'GET_SUBMIT_RECEIPT') return { ok: true, receipts: curReceipts };
+      if (msg.type === 'GET_SUBMIT_RECEIPT') return { ok: true, receipts: curReceipts.map((receipt) => mockSaveReceipt(msg.t, receipt)) };
       return { ok: true };
     }
   });
@@ -4909,7 +5084,7 @@ test('41.save_receipt_all_targets_and_archive_hydrate_clear_race', async () => {
 
     // 1a) 4 题仅填 1 题 + 1 条成功 POST 回执 -> 绝不能判平台已保存，也不得翻页
     tas[0].value = 'only-first-answered';
-    curReceipts = [{ isSubmitLike: true, method: 'POST', ok: true, statusCode: 200, path: '/course/api/pc/userstate/u5g72/', t: Date.now() }];
+    curReceipts = [{ path: '/course/api/pc/userstate/u5g72/' }];
     const p1a = await api.submitAiPage(null, 'short_answer');
     assert.strictEqual(p1a, false, '4 题仅填 1 题且仅 1 条 POST 回执时 submitAiPage 必须返回 false');
     assert.ok(api.getStepText().includes('待核对'), '状态栏必须停留在待核对');
@@ -4924,19 +5099,29 @@ test('41.save_receipt_all_targets_and_archive_hydrate_clear_race', async () => {
     // 1c) 收到 4 条其他题组 (/u5g65/) 残留 POST 回执 -> 必须按当前 group (u5g72) 过滤不误认
     stepBox.style.display = 'none';
     curReceipts = [1, 2, 3, 4].map((idx) => ({
-      isSubmitLike: true, method: 'POST', ok: true, statusCode: 200, path: '/course/api/pc/userstate/u5g65/?q=' + idx, t: Date.now()
+      path: '/course/api/pc/userstate/u5g65/?q=' + idx
     }));
     const p1c = await api.submitAiPage(null, 'short_answer', { expectedCount: 4, appliedCount: 4 });
     assert.strictEqual(p1c, false, '非当前题组 u5g65 的成功回执不得误认为 u5g72 保存确认');
 
     // 1d) 收到 4 条当前题组 (/u5g72/) 成功 POST 回执且全部题已填 -> 确认为平台已保存并允许后续连做翻页
     curReceipts = [1, 2, 3, 4].map((idx) => ({
-      isSubmitLike: true, method: 'POST', ok: true, statusCode: 200, path: '/course/api/pc/userstate/u5g72/?q=' + idx, t: Date.now()
+      path: '/course/api/pc/userstate/u5g72/?q=' + idx
     }));
     const p1d = await api.submitAiPage(null, 'short_answer', { expectedCount: 4, appliedCount: 4 });
     assert.strictEqual(p1d, true, '集齐 4 条本组成功 POST 回执后应确认平台已保存');
     assert.strictEqual(nextClicked, true, '确认全部 4/4 回执后应允许继续自动翻页');
     assert.ok(api.getArchiveDebugState().logs.some((l) => String((l && l.text) || '').includes('回执确认 4/4 题')), '日志必须明确记录回执确认 4/4 题');
+
+    api.setAutoNext(false);
+    for (const ta of tas.slice(1)) ta.remove();
+    for (const ok of [true, false]) {
+      const fillStartTs = Date.now();
+      curReceipts = [{ path: '/course/api/pc/userstate/u5g72/', ok, statusCode: ok ? 200 : 500, startedAt: fillStartTs - 3000 }];
+      const saved = await api.submitAiPage(null, 'short_answer', { expectedCount: 1, appliedCount: 1, fillStartTs });
+      assert.strictEqual(saved, false, '迟到的成功不能证明本次保存，迟到的失败也不能归到本次');
+      assert.doesNotMatch(api.getStepText(), /保存回执异常/);
+    }
   } finally {
     sb1.cleanup();
   }
@@ -5055,6 +5240,48 @@ test('41.save_receipt_all_targets_and_archive_hydrate_clear_race', async () => {
 });
 
 // 42. 防原音串音、游离Audio回放校对、复习态2SVG识别、1/4跳末页再做一次、31.7D真分告警与4项泛化升级
+test('41a.save_receipt_missing_request_start: 未配对的回执只按相关失败保守拦截', async () => {
+  const path = '/course/api/save/u1g1';
+  const cases = [
+    { name: 'missing-start-error', receipt: { path, ok: false, statusCode: 500, startedAt: null }, draft: true, error: true },
+    { name: 'missing-start-success', receipt: { path, startedAt: null } },
+    { name: 'stale-error-without-request-id', receipt: { path, ok: false, statusCode: 500, requestId: '' }, stale: true, draft: true },
+    { name: 'other-group-error', receipt: { path: '/course/api/save/u1g2', ok: false, statusCode: 500, startedAt: null }, draft: true }
+  ];
+  for (const scenario of cases) {
+    const sb = loadContentSandbox({
+      fastTimers: true,
+      onRuntimeMessage: (msg) => {
+        if (msg.type !== 'GET_SUBMIT_RECEIPT') return { ok: true, ack: true, guide: true };
+        const details = scenario.stale ? { ...scenario.receipt, startedAt: msg.t - 3000 } : scenario.receipt;
+        const receipts = [mockSaveReceipt(msg.t, details)];
+        if (scenario.draft && !scenario.error) receipts.push(mockSaveReceipt(msg.t, { path, requestId: 'current' }));
+        return { ok: true, receipts };
+      }
+    });
+    try {
+      const { api, doc, h, localStore } = sb;
+      localStore.setItem('userInfo', JSON.stringify({ userId: 'stu1' }));
+      await api.boot();
+      const preDraftSnap = api.captureAutoSavedDraftSnapshot();
+      const fillStartTs = Date.now();
+      if (scenario.draft) {
+        localStore.setItem('course-v1:Test+T1+2025-stu1-userstate.u1g1', JSON.stringify({ p_1: { c_1: 'new draft' } }));
+      }
+      doc.body.appendChild(h('div', { class: 'pclayout--main' }, [
+        h('textarea', { class: 'writing--textarea', value: 'new draft' })
+      ]));
+      const saved = await api.submitAiPage(null, 'short_answer', { expectedCount: 1, appliedCount: 1, preDraftSnap, fillStartTs });
+      const shouldConfirm = !!scenario.draft && !scenario.error;
+      assert.strictEqual(saved, shouldConfirm, scenario.name + ' ' + api.getStepText());
+      assert.strictEqual(/保存回执异常/.test(api.getStepText()), !!scenario.error, scenario.name);
+      assert.strictEqual(!!localStore.getItem('unipusHelperLastSubmitMap'), shouldConfirm, scenario.name);
+    } finally {
+      sb.cleanup();
+    }
+  }
+});
+
 test('42.speaking_multipage_antibleed_audit_review_and_generalization', async () => {
   // === A) 防原音分片残留串音 + 游离 Audio（无 DOM <audio>）回放校对与串音检出 ===
   let recentMedia = [];
@@ -5335,7 +5562,7 @@ test('42.speaking_multipage_antibleed_audit_review_and_generalization', async ()
     const runLowRes = await api.runStageA(96);
     assert.strictEqual(runLowRes, false, '交卷后画面真分 31.7 显著低于 96 时必须触发真分核验告警并返回 false');
     assert.strictEqual(Object.keys(answerListB).length >= 2, true, '必须已跳转 2/2 点再做一次并回到 1/2 完成两页重刷');
-    assert.ok(api.getStepText().includes('31.7'), '状态栏必须明确显示页面异常真分 31.7');
+    assert.ok(api.getStepText().includes('31.7'), '状态栏必须明确显示页面异常真分 31.7：' + api.getStepText() + ' ' + api.uiMsg.textContent);
     assert.ok(api.uiMsg.textContent.includes('告警'), '必须弹窗告警部分分页可能未入库');
     assert.strictEqual(nextAutoClickedB, false, '画面真分异常告警后绝不能自动跳下一节');
   } finally {
@@ -9784,18 +10011,12 @@ test('61.p0_submit_receipt_single_click_chat_clear_sync_disk_guard_and_auto_empt
     sbtn1.remove();
     const taSave = h('textarea', { class: 'writing--textarea', value: 'Instant saved answer.' });
     doc.body.appendChild(h('div', { class: 'pclayout--main' }, [taSave]));
-    receipts1 = [{
-      receiptKind: 'save',
-      isSubmitLike: false,
-      isSaveLike: true,
-      method: 'POST',
-      ok: true,
-      statusCode: 200,
+    const saveStarted = Date.now();
+    receipts1 = [mockSaveReceipt(saveStarted, {
       path: '/course/api/pc/save',
-      urlPathAndQuery: '/course/api/pc/save?groupId=u1g1',
-      t: Date.now() + 80
-    }];
-    assert.strictEqual(await api.submitAiPage(null, 'short_answer', { appliedCount: 1, expectedCount: 1 }), true, '无提交按钮的即时保存页收到 /save 200 应正常通过');
+      urlPathAndQuery: '/course/api/pc/save?groupId=u1g1'
+    })];
+    assert.strictEqual(await api.submitAiPage(null, 'short_answer', { appliedCount: 1, expectedCount: 1, fillStartTs: saveStarted }), true, '无提交按钮的即时保存页收到 /save 200 应正常通过');
   } finally {
     sb1.cleanup();
   }
@@ -9813,17 +10034,10 @@ test('61.p0_submit_receipt_single_click_chat_clear_sync_disk_guard_and_auto_empt
       if (msg.type === 'GET_SUBMIT_RECEIPT') {
         return {
           ok: true,
-          receipts: [{
-            receiptKind: 'submit',
-            isSubmitLike: true,
-            isSaveLike: true,
-            method: 'POST',
-            ok: true,
-            statusCode: 200,
+          receipts: [mockFinalSubmitReceipt(msg.t, {
             path: '/course/api/pc/submit',
-            urlPathAndQuery: '/course/api/pc/submit?groupId=u1g2',
-            t: Date.now()
-          }]
+            urlPathAndQuery: '/course/api/pc/submit?groupId=u1g2'
+          })]
         };
       }
       return { ok: true };
@@ -9837,6 +10051,7 @@ test('61.p0_submit_receipt_single_click_chat_clear_sync_disk_guard_and_auto_empt
       slowClicks++;
       setTimeout(() => {
         slowBtn.remove();
+        doc.body.appendChild(h('div', { text: '本次得分：94分' }));
         doc.body.appendChild(h('button', { type: 'button', text: '再做一次' }));
       }, 600);
     });
@@ -11678,8 +11893,15 @@ test('65.v355_confirmation_is_one_shot', async () => {
         let submitClicks = 0;
         let confirmClicks = 0;
         let alertClicks = 0;
+        let unrelatedClicks = 0;
+        const inlineOk = h('button', { text: '确定' });
+        const otherOk = h('button', { text: '确定' });
+        const otherModal = h('div', { class: 'ant-modal' }, [h('span', { text: '修改显示设置？' }), otherOk]);
+        inlineOk.addEventListener('click', () => { unrelatedClicks++; });
+        otherOk.addEventListener('click', () => { unrelatedClicks++; });
+        doc.body.appendChild(inlineOk);
         const confirm = h('button', { type: 'button', text: '确定' });
-        const confirmationDialog = h('div', { class: 'ant-modal' }, [confirm]);
+        const confirmationDialog = h('div', { class: 'ant-modal' }, [h('p', { text: '确认提交本次练习？' }), confirm]);
         confirm.addEventListener('click', () => {
           confirmClicks++;
           if (scenario === 'replacement') {
@@ -11704,6 +11926,7 @@ test('65.v355_confirmation_is_one_shot', async () => {
         const submit = h('button', { type: 'button', text: '提交' });
         submit.addEventListener('click', () => {
           submitClicks++;
+          doc.body.appendChild(otherModal);
           doc.body.appendChild(confirmationDialog);
         });
         doc.body.appendChild(submit);
@@ -11711,6 +11934,7 @@ test('65.v355_confirmation_is_one_shot', async () => {
         assert.strictEqual(result, scenario === 'normal', label + ' 应按真实证据确认');
         assert.strictEqual(submitClicks, 1, label + ' 最终提交只点一次');
         assert.strictEqual(confirmClicks, 1, label + ' 继续显示或重绘的确认框也不能再点');
+        assert.strictEqual(unrelatedClicks, 0, label + ' 不能点击页面或无关弹窗的「确定」');
         assert.strictEqual(cdpClicks, 0, label + ' 不能升级为 CDP 补点');
         assert.strictEqual(alertClicks, scenario === 'error' ? 1 : 0, label + ' 只关闭明确匹配的错误框');
         if (scenario !== 'normal') {
@@ -11810,6 +12034,12 @@ test('66.v355_late_submit_receipts_need_the_original_request_start', async () =>
         sandbox.cleanup();
       }
       observeStart(now);
+      if (mode === 'ai' && scenario === 'current') {
+        const pending = await new Promise((resolve) => bg.listeners.onMessage({ type: 'GET_SUBMIT_RECEIPT', t: now }, sender, resolve));
+        assert.deepStrictEqual(plain(pending.pending), [{ startedAt: now, urlPathAndQuery: '/course/api/pc/submit?group=u1g1' }]);
+        const later = await new Promise((resolve) => bg.listeners.onMessage({ type: 'GET_SUBMIT_RECEIPT', t: now + 1 }, sender, resolve));
+        assert.deepStrictEqual(plain(later.pending), []);
+      }
       bg.listeners.onTabRemoved(sender.tab.id);
       assert.strictEqual(bg.exportsObj.submitRequestStarts.size, 0, '关闭标签页会丢弃未完成的关联记录');
     }
@@ -12009,6 +12239,167 @@ test('69.objective_score_respects_active_exercise_and_fresh_result', async () =>
       }
     } finally {
       sandbox.cleanup();
+    }
+  }
+});
+
+test('69a.submit_score_render_and_pending_receipt: 旧成绩不会盖掉本次成绩，迟到失败保持待核对', async () => {
+  for (const scenario of ['stale-banner', 'late-low', 'remounted-high', 'unchanged-high', 'missing-score', 'missing-score-with-receipt', 'late-failure', 'pending-failure']) {
+    let probes = 0;
+    let onProbe = () => {};
+    const sb = loadContentSandbox({ fastTimers: true, onRuntimeMessage: async (msg) => {
+      if (msg.type !== 'GET_SUBMIT_RECEIPT') return { ok: true, ack: true, guide: true };
+      probes++;
+      onProbe();
+      if (scenario.endsWith('failure') && probes >= 2) {
+        return { ok: true, receipts: [mockFinalSubmitReceipt(msg.t, { ok: false, statusCode: 500, path: '/course/api/v3/submit/u1g1' })] };
+      }
+      if (scenario === 'pending-failure') return { ok: true, receipts: [], pending: [{ startedAt: msg.t, urlPathAndQuery: '/course/api/v3/submit/u1g1' }] };
+      if (scenario === 'missing-score-with-receipt') return { ok: true, receipts: [mockFinalSubmitReceipt(msg.t, { path: '/course/api/v3/submit/u1g1' })] };
+      return { ok: true, receipts: [] };
+    } });
+    try {
+      const { doc, h, localStore, api, win } = sb;
+      localStore.setItem('unipusHelperRetryMin', '90');
+      await api.boot();
+      if (scenario === 'missing-score-with-receipt') api.setAutoNext(true);
+      const oldScore = h('div', {
+        class: 'sentenceOverall-score',
+        text: scenario === 'stale-banner' ? '本次得分：86分' : (/high|late-low/.test(scenario) ? '本次得分：100分' : '')
+      });
+      const score = h('div');
+      const submit = h('button', { text: '提交' });
+      const main = h('section', { id: 'main-top' }, [oldScore, score, submit]);
+      doc.body.appendChild(main);
+      submit.addEventListener('click', () => {
+        submit.remove();
+        main.appendChild(h('button', { text: '再做一次' }));
+        if (scenario === 'stale-banner' || scenario === 'pending-failure') score.textContent = '本次得分：100分';
+        if (scenario === 'late-failure') score.textContent = '本次得分：89分';
+        if (scenario === 'remounted-high') {
+          oldScore.remove();
+          main.appendChild(h('div', { class: 'sentenceOverall-score', text: '本次得分：100分' }));
+        }
+        if (scenario === 'late-low' || scenario === 'remounted-high' || scenario === 'late-failure') {
+          onProbe = () => {
+            onProbe = () => {};
+            win.setTimeout(() => { score.textContent = scenario === 'late-failure' ? '本次得分：95分' : '本次得分：86分'; }, 200);
+          };
+        }
+      });
+      const passed = await api.submitAiPage(submit, 'objective_choice');
+      assert.strictEqual(passed, scenario === 'stale-banner', scenario + ': ' + api.getStepText());
+      assert.strictEqual(!!localStore.getItem('unipusHelperLastSubmitMap'), scenario === 'stale-banner', scenario);
+      if (scenario === 'late-low' || scenario === 'remounted-high') assert.match(api.getStepText(), /低分待核对.*86/);
+      if (scenario === 'unchanged-high' || scenario.startsWith('missing-score')) assert.match(api.getStepText(), /尚未确认本次得分/);
+      if (scenario.endsWith('failure')) assert.match(api.getStepText(), /回执异常.*500/);
+    } finally {
+      sb.cleanup();
+    }
+  }
+});
+
+test('69b.redo_feedback_stays_in_active_exercise: 同路由切练习不得沿用旧题的复习纠偏答案', async () => {
+  let aiCalls = 0;
+  const sb = loadContentSandbox({ fastTimers: true, onRuntimeMessage: async (msg) => {
+    if (msg.type === 'GET_AI_CONFIG') return { ok: true, configured: true, hostGranted: true, model: 'fixture' };
+    if (msg.type === 'AI_CHAT') {
+      aiCalls++;
+      assert.strictEqual(msg.payload.redoFeedback, undefined);
+      return { ok: true, structured: { answers: [{ index: 1, choice: 'A' }] }, rawText: '{}' };
+    }
+    return { ok: true, ack: true, guide: true };
+  } });
+  try {
+    const { doc, h, api, localStore } = sb;
+    localStore.setItem('unipusHelperRetryMin', '90');
+    await api.boot();
+    api.setWorkMode('ai');
+    api.setAiActionMode('smart');
+    api.setAutoNext(false);
+    const tabs = [1, 2].map((i) => h('button', { class: 'circleTabItem' + (i === 1 ? ' active' : ''), role: 'tab',
+      'aria-selected': i === 1 ? 'true' : 'false', 'aria-controls': 'panel-' + i, text: '练习' + i }));
+    doc.body.appendChild(h('div', { role: 'tablist' }, tabs));
+    const mount = (i) => {
+      const opts = ['A', 'B'].map((letter) => h('div', { class: 'single-choice--option', text: letter + '. Choice ' + letter }));
+      opts.forEach((opt) => opt.addEventListener('click', () => opts.forEach((entry) => entry.classList.toggle('selected', entry === opt))));
+      const btn = h('button', { text: '提交' });
+      const panel = h('section', { role: 'tabpanel', id: 'panel-' + i }, [h('div', { class: 'questions--question' }, [
+        h('p', { text: i === 1 ? '1. Which answer is old?' : '1. Which answer is new?' }),
+        h('div', { class: 'single-choice--options' }, opts)
+      ]), btn]);
+      doc.body.appendChild(panel);
+      return { opts, btn, panel };
+    };
+    const first = mount(1);
+    first.btn.addEventListener('click', () => {
+      first.btn.remove();
+      first.opts[1].classList.add('single-choice--right');
+      first.panel.appendChild(h('div', { text: '本次得分：86分' }));
+      first.panel.appendChild(h('button', { text: '再做一次' }));
+    });
+    assert.strictEqual(await api.submitAiPage(first.btn, 'objective_choice'), false);
+    assert.deepStrictEqual(plain(api.extractReviewFeedbackFromDom('objective_choice').confirmedByIndex), { 1: 'B' });
+    first.panel.style.display = 'none';
+    tabs[0].setAttribute('aria-selected', 'false');
+    tabs[0].classList.remove('active');
+    tabs[1].setAttribute('aria-selected', 'true');
+    tabs[1].classList.add('active');
+    const second = mount(2);
+    let submitted = '';
+    second.btn.addEventListener('click', () => {
+      submitted = second.opts[0].classList.contains('selected') ? 'A' : 'B';
+      second.btn.remove();
+      second.panel.appendChild(h('div', { text: '本次得分：100分' }));
+    });
+    assert.strictEqual(await api.runAiFlowFromMainBtn('objective_choice', true), true, api.getStepText());
+    assert.strictEqual(aiCalls, 1);
+    assert.strictEqual(submitted, 'A');
+  } finally {
+    sb.cleanup();
+  }
+});
+
+test('69c.follow_reading_score_and_receipt_confirmation: 跟读按本次成绩与在途回执核对交卷', async () => {
+  for (const scenario of ['stale-banner', 'late-error', 'still-pending', 'late-success', 'slow-no-score']) {
+    let probes = 0;
+    let showScore = () => {};
+    const submitPath = '/course/api/v3/submit/u1g1';
+    const sb = loadContentSandbox({ fastTimers: true, onRuntimeMessage: async (msg) => {
+      if (msg.type !== 'GET_SUBMIT_RECEIPT') return { ok: true, ack: true, guide: true };
+      probes++;
+      if (scenario === 'stale-banner') return { ok: true, receipts: [] };
+      if (probes < (scenario === 'slow-no-score' ? 9 : 3) || scenario === 'still-pending') {
+        return { ok: true, receipts: [], pending: [{ startedAt: msg.t, urlPathAndQuery: submitPath }] };
+      }
+      if (scenario === 'slow-no-score') showScore();
+      const ok = scenario !== 'late-error';
+      return { ok: true, receipts: [mockFinalSubmitReceipt(msg.t, { path: submitPath, ok, statusCode: ok ? 200 : 500 })] };
+    } });
+    try {
+      const { doc, h, api, win } = sb;
+      await api.boot();
+      const oldHash = win.location.hash;
+      const staleScore = h('div', { class: 'sentenceOverall-fixture', text: '本次得分：86分' });
+      const freshScore = h('div');
+      showScore = () => { freshScore.textContent = '本次得分：100分'; };
+      const submit = h('button', { text: '提交' });
+      doc.body.appendChild(h('section', { id: 'main-top' }, [staleScore, freshScore, submit]));
+      let clicks = 0;
+      submit.addEventListener('click', () => {
+        clicks++;
+        submit.remove();
+        if (scenario !== 'slow-no-score') showScore();
+      });
+      const result = await api.submitAndEnterDetail(submit);
+      assert.strictEqual(result, scenario !== 'late-error' && scenario !== 'still-pending', scenario + ': ' + api.getStepText());
+      assert.strictEqual(clicks, 1);
+      assert.strictEqual(win.location.hash, oldHash, '本次成绩已出或请求尚未确认时均无需探测复习路由');
+      if (scenario === 'late-error') assert.match(api.getStepText(), /待核对.*HTTP 500/);
+      if (scenario === 'still-pending') assert.match(api.getStepText(), /待核对.*尚未返回结果/);
+      if (scenario !== 'stale-banner') assert.ok(probes >= 3, '必须继续探测已知在途请求');
+    } finally {
+      sb.cleanup();
     }
   }
 });
@@ -12904,7 +13295,7 @@ test('78.v359_progress_v2_record_grade_best_score_unpassed_zero_and_done_review_
     const byLeaf = Object.fromEntries(scanRes.items.map((it) => [it.leaf, it]));
 
     assert.strictEqual(byLeaf.u7g202.done, true);
-    assert.strictEqual(byLeaf.u7g202.score, 94, '当前本次为 0 分时必须取 record_grade 历史最高 94 分');
+    assert.strictEqual(byLeaf.u7g202.score, 94.3, '当前本次为 0 分时必须保留 record_grade 历史最高 94.3 分');
     assert.strictEqual(byLeaf.u7g201.done, true);
     assert.strictEqual(byLeaf.u7g201.score, 82, '仅记末次提交策略应采用最新提交 82 分');
     assert.strictEqual(byLeaf.u7g203.done, false, '仅打开未交卷（pass=0 且无交卷证据）不得误判为已做 0 分');
@@ -12912,10 +13303,10 @@ test('78.v359_progress_v2_record_grade_best_score_unpassed_zero_and_done_review_
     assert.strictEqual(byLeaf.u7g204.done, true, '带 lastSubmit 的真实 0 分空交保留 done:true');
     assert.strictEqual(byLeaf.u7g204.score, 0);
 
-    // 增量同步同样不能用 0 分覆盖 94 分
+    // 增量同步同样保留历史分数及其精度。
     await api.syncCourseScanIncremental({ leaves: ['u7g202'], reason: 'periodic' });
     const afterInc = api.readCourseScanCache(course).items.find((it) => it.leaf === 'u7g202');
-    assert.strictEqual(afterInc.score, 94);
+    assert.strictEqual(afterInc.score, 94.3);
 
     // 已做常规 p_1 课节走 __main 复习分派，未做 p_1 仍直达 p_1，shortanswer 保持 shortanswer
     const main = h('main', { id: 'main-top' });
@@ -13053,18 +13444,9 @@ test('79.v3510_unopened_null_state_confirm_alert_separation_autosave_sync_and_wa
         h('textarea', { class: 'writing--textarea scoopFill_textarea', value: 'My concise summary.' })
       ]);
       doc.body.appendChild(mainSa);
-      curReceipts = [{
-        receiptKind: 'save',
-        isSaveLike: true,
-        isSubmitLike: true,
-        method: 'POST',
-        ok: true,
-        statusCode: 200,
-        path: '/course/api/save/u8g1/',
-        urlPathAndQuery: '/course/api/save/u8g1/',
-        t: Date.now() + 50
-      }];
-      const savedOk = await api.submitAiPage(null, 'short_answer', { expectedCount: 1, appliedCount: 1 });
+      const saveStarted = Date.now();
+      curReceipts = [mockSaveReceipt(saveStarted, { path: '/course/api/save/u8g1/' })];
+      const savedOk = await api.submitAiPage(null, 'short_answer', { expectedCount: 1, appliedCount: 1, fillStartTs: saveStarted });
       assert.strictEqual(savedOk, true);
       const cachedG1 = api.readCourseScanCache(course).items.find((it) => it.leaf === 'u8g1');
       assert.strictEqual(cachedG1.done, true, '无提交按钮即时保存完成应同步标记本节已完成');
@@ -13117,7 +13499,7 @@ test('79.v3510_unopened_null_state_confirm_alert_separation_autosave_sync_and_wa
         submitClicks++;
         attemptNo++;
         const confirmBtn = h('button', { type: 'button', text: '确定' });
-        const confirmModal = h('div', { class: 'ant-modal' }, [confirmBtn]);
+        const confirmModal = h('div', { class: 'ant-modal' }, [h('p', { text: '确认提交本次练习？' }), confirmBtn]);
         confirmBtn.addEventListener('click', () => {
           confirmClicks++;
           confirmModal.remove();
@@ -13895,6 +14277,9 @@ test('81.lowscore_gate_fractional_cache_section_avg_and_delayed_same_score', asy
           onReceipt = () => {
             win.setTimeout(() => { scoreBox.textContent = '本次得分：89分'; }, 200);
           };
+        } else {
+          scoreBox.remove();
+          doc.body.appendChild(h('div', { class: 'score-box', text: '本次得分：89分' }));
         }
       });
 
@@ -14031,7 +14416,5051 @@ test('81.lowscore_gate_fractional_cache_section_avg_and_delayed_same_score', asy
   }
 });
 
+test('82.v360_utalk_stt_vision_multichoice_cloze_and_speaking_retell: 清单隔离、STT语音转写、视觉识图、原生多选、选词防重与口语低分重写全链路', async () => {
+  // Part A：manifest.json 权限零新增与 web_accessible_resources 拆分校验
+  const manifest82 = JSON.parse(readSource('manifest.json'));
+  assert.strictEqual(manifest82.version, '3.6.0');
+  assert.deepStrictEqual(manifest82.permissions, ['debugger', 'tabs', 'webRequest']);
+  assert.deepStrictEqual(manifest82.host_permissions, [
+    'https://*.unipus.cn/*',
+    'https://speech.platform.bing.com/*',
+    'https://*.qiniup.com/*'
+  ]);
+  const war82 = manifest82.web_accessible_resources || [];
+  const spriteWar = war82.find((r) => Array.isArray(r.resources) && r.resources.includes('assets/violet-spritesheet.png'));
+  const settingsWar = war82.find((r) => Array.isArray(r.resources) && r.resources.includes('ai-settings.html'));
+  assert.ok(spriteWar && spriteWar.use_dynamic_url === true, '精灵图资源须保留 use_dynamic_url: true');
+  assert.ok(settingsWar && settingsWar.use_dynamic_url !== true, 'ai-settings.html 不得受 use_dynamic_url 限制');
+
+  // Part B：background.js STT 配置、aiReqCfgVersion 隔离、静默 WAV 测试、TRANSCRIBE_AUDIO 白名单与小写多选解析
+  const bgFetchCalls = [];
+  let chatRound = 0;
+  const makeJsonOrBinResp = (opts) => ({
+    ok: (opts.status || 200) >= 200 && (opts.status || 200) < 300,
+    status: opts.status || 200,
+    headers: {
+      get: (k) => {
+        const lk = String(k || '').toLowerCase();
+        if (lk === 'content-type') return opts.contentType || 'application/json';
+        return '';
+      }
+    },
+    async json() { return opts.json !== undefined ? opts.json : {}; },
+    async text() { return typeof opts.text === 'string' ? opts.text : JSON.stringify(opts.json !== undefined ? opts.json : {}); },
+    body: opts.bin ? mockMediaStream([opts.bin]) : null
+  });
+  const sbBg = loadBackgroundSandbox({
+    grantedOrigins: ['https://api.example.com/*', 'https://api.siliconflow.cn/*'],
+    fetch: async (url, init) => {
+      const u = String(url);
+      bgFetchCalls.push({ url: u, method: (init && init.method) || 'GET', body: init && init.body });
+      if (u.includes('clio-audios.unipus.cn/test-q1.mp3')) {
+        return makeJsonOrBinResp({ status: 200, contentType: 'audio/mpeg', bin: Buffer.from('ID3_UNIPUS_Q1_MP3_BYTES') });
+      }
+      if (u.includes('/audio/transcriptions')) {
+        return makeJsonOrBinResp({ status: 200, json: { text: 'The train arrives at nine.' } });
+      }
+      if (u.includes('/chat/completions')) {
+        chatRound++;
+        const content = chatRound === 1
+          ? JSON.stringify({ answers: [{ blank: 1, letter: 'A', word: 'increase' }, { blank: 2, letter: 'A', word: 'increase' }] })
+          : JSON.stringify({ answers: [{ blank: 1, letter: 'A', word: 'increase' }, { blank: 2, letter: 'B', word: 'decrease' }] });
+        return makeJsonOrBinResp({
+          status: 200,
+          json: { choices: [{ message: { content } }] }
+        });
+      }
+      return makeJsonOrBinResp({ status: 404, json: { error: 'not found' } });
+    }
+  });
+  const bgExp = sbBg.exportsObj;
+  const senderExt = { id: 'ext-test-id', url: 'chrome-extension://ext-test-id/ai-settings.html' };
+  const senderTab = {
+    id: 'ext-test-id',
+    url: 'https://ucontent.unipus.cn/_utalk2_default/pc.html',
+    tab: { id: 101, url: 'https://ucontent.unipus.cn/_utalk2_default/pc.html' }
+  };
+  const sendBgMsg = (msg, sender = senderExt) => new Promise((resolve) => {
+    sbBg.listeners.onMessage(msg, sender, (res) => resolve(res));
+  });
+
+  assert.strictEqual(bgExp.DEFAULT_AI_CONFIG.sttEnabled, false);
+  assert.strictEqual(bgExp.DEFAULT_AI_CONFIG.sttMode, 'custom');
+  const sanStt = bgExp.sanitizeAiConfig({
+    sttEnabled: true,
+    sttMode: 'reuse_main',
+    sttBaseUrl: 'https://api.siliconflow.cn/v1/',
+    sttApiKey: 'sk-stt-secret',
+    sttModel: 'FunAudioLLM/SenseVoiceSmall'
+  });
+  assert.strictEqual(sanStt.sttEnabled, true);
+  assert.strictEqual(sanStt.sttMode, 'reuse_main');
+  assert.ok(sanStt.sttBaseUrl.includes('https://api.siliconflow.cn/v1'));
+  assert.strictEqual(sanStt.sttModel, 'FunAudioLLM/SenseVoiceSmall');
+
+  const normSttEp = bgExp.normalizeSttEndpoint('https://api.siliconflow.cn/v1');
+  assert.strictEqual(normSttEp.ok, true);
+  assert.strictEqual(normSttEp.transcribeUrl, 'https://api.siliconflow.cn/v1/audio/transcriptions');
+  const wavBytes = bgExp.buildSilentTestWavBytes();
+  assert.ok(wavBytes instanceof Uint8Array && wavBytes.length === 44 + 12800, '静默 WAV 应为 44B 头 + 12800B 静音数据');
+  assert.strictEqual(String.fromCharCode(wavBytes[0], wavBytes[1], wavBytes[2], wavBytes[3]), 'RIFF');
+
+  const saveMainRes = await sendBgMsg({
+    type: 'SET_AI_CONFIG',
+    config: {
+      baseUrl: 'https://api.example.com/v1',
+      apiKey: 'sk-main-only',
+      model: 'gpt-test',
+      sttEnabled: false,
+      sttMode: 'custom',
+      sttBaseUrl: '',
+      sttApiKey: '',
+      sttModel: ''
+    }
+  });
+  assert.strictEqual(saveMainRes.ok, true);
+  const rev1 = saveMainRes.revision;
+  const reqVerBeforeStt = bgExp.getAiReqCfgVersion();
+  const cfgVerBeforeStt = bgExp.getAiCfgVersion();
+
+  const saveSttOnlyRes = await sendBgMsg({
+    type: 'SET_AI_CONFIG',
+    expectedRevision: rev1,
+    config: {
+      baseUrl: 'https://api.example.com/v1',
+      apiKey: 'sk-main-only',
+      model: 'gpt-test',
+      sttEnabled: true,
+      sttMode: 'custom',
+      sttBaseUrl: 'https://api.siliconflow.cn/v1',
+      sttApiKey: 'sk-stt-test',
+      sttModel: 'FunAudioLLM/SenseVoiceSmall'
+    }
+  });
+  assert.strictEqual(saveSttOnlyRes.ok, true);
+  assert.strictEqual(bgExp.getAiReqCfgVersion(), reqVerBeforeStt, '仅修改 STT 配置不得递增主对话 aiReqCfgVersion');
+  assert.ok(bgExp.getAiCfgVersion() > cfgVerBeforeStt, '保存 STT 配置应递增总版本号 aiCfgVersion');
+  const rev2 = saveSttOnlyRes.revision;
+
+  const foreignSttTest = await sendBgMsg({
+    type: 'AI_STT_TEST',
+    sttConfig: { sttEnabled: true, sttMode: 'custom', sttBaseUrl: 'https://api.siliconflow.cn/v1', sttApiKey: 'sk-stt-test', sttModel: 'FunAudioLLM/SenseVoiceSmall' },
+    expectedRevision: rev2
+  }, { id: 'evil-extension', url: 'https://evil.example.com' });
+  assert.strictEqual(foreignSttTest.ok, false, '非扩展自身 sender 应拒绝 AI_STT_TEST');
+
+  const staleSttTest = await sendBgMsg({
+    type: 'AI_STT_TEST',
+    sttConfig: { sttEnabled: true, sttMode: 'custom', sttBaseUrl: 'https://api.siliconflow.cn/v1', sttModel: 'FunAudioLLM/SenseVoiceSmall' },
+    expectedRevision: rev2 + 99
+  });
+  assert.strictEqual(staleSttTest.ok, false, '未传明文密钥且 expectedRevision 过期时应拒绝 AI_STT_TEST');
+  assert.strictEqual(staleSttTest.code, 'CONFIG_CONFLICT');
+
+  const validSttTest = await sendBgMsg({
+    type: 'AI_STT_TEST',
+    sttConfig: { sttEnabled: true, sttMode: 'custom', sttBaseUrl: 'https://api.siliconflow.cn/v1', sttModel: 'FunAudioLLM/SenseVoiceSmall' },
+    expectedRevision: rev2
+  });
+  assert.strictEqual(validSttTest.ok, true, validSttTest.err);
+  assert.strictEqual(validSttTest.model, 'FunAudioLLM/SenseVoiceSmall');
+
+  const blockedAudioRes = await sendBgMsg({
+    type: 'TRANSCRIBE_AUDIO',
+    audioUrl: 'https://evil.example.com/track.mp3'
+  }, senderTab);
+  assert.strictEqual(blockedAudioRes.ok, false);
+  assert.strictEqual(blockedAudioRes.code, 'BLOCKED_HOST');
+  assert.strictEqual(blockedAudioRes.err, 'blocked-host');
+
+  const okAudioRes = await sendBgMsg({
+    type: 'TRANSCRIBE_AUDIO',
+    audioUrl: 'https://clio-audios.unipus.cn/test-q1.mp3'
+  }, senderTab);
+  assert.strictEqual(okAudioRes.ok, true, okAudioRes.err);
+  assert.strictEqual(okAudioRes.transcript, 'The train arrives at nine.');
+
+  assert.deepStrictEqual(Array.from(bgExp.extractMultiChoiceLetters('ac')), ['A', 'C']);
+  assert.deepStrictEqual(Array.from(bgExp.extractMultiChoiceLetters('d, a, c')), ['D', 'A', 'C']);
+
+  // banked_cloze 重复选词检测与自动修复（2 轮 AI 请求）
+  const pubCfg82 = await sendBgMsg({ type: 'GET_AI_CONFIG' }, senderTab);
+  const clozeChatRes = await sendBgMsg({
+    type: 'AI_CHAT',
+    taskType: 'banked_cloze',
+    configStamp: pubCfg82.configStamp,
+    payload: {
+      blankCount: 2,
+      passage: 'The rate will ___(1)___ next year and unemployment may ___(2)___ slowly.',
+      wordBank: ['A) increase', 'B) decrease', 'C) remain']
+    }
+  }, senderTab);
+  assert.strictEqual(clozeChatRes.ok, true, clozeChatRes.err);
+  assert.strictEqual(chatRound, 2, '第 1 轮出现重复选词应触发第 2 轮自动修复');
+  assert.deepStrictEqual(
+    Array.from((clozeChatRes.structured && clozeChatRes.structured.answers) || [], (it) => it.word),
+    ['increase', 'decrease']
+  );
+
+  // Part C：ai-settings.js STT 折叠面板、预设、测试与保存流
+  let savedUiCfg = null;
+  const sbUi = loadAiSettingsSandbox({
+    withSttElements: true,
+    onRuntimeMessage: async (msg) => {
+      if (msg.type === 'GET_AI_CONFIG') {
+        return {
+          ok: true,
+          revision: 7,
+          baseUrl: 'https://api.deepseek.com/v1',
+          hasKey: true,
+          keyMask: 'sk-****main',
+          model: 'deepseek-chat',
+          temperature: 0.4,
+          customPrompt: '',
+          sttEnabled: false,
+          sttMode: 'custom',
+          sttBaseUrl: '',
+          sttHasKey: false,
+          sttKeyMask: '',
+          sttModel: ''
+        };
+      }
+      if (msg.type === 'GET_THEME_PREF') return { ok: true, theme: 'light' };
+      if (msg.type === 'AI_STT_TEST') {
+        return { ok: true, model: msg.sttConfig && msg.sttConfig.sttModel, text: 'hello test', latencyMs: 35 };
+      }
+      if (msg.type === 'SET_AI_CONFIG') {
+        savedUiCfg = msg.config;
+        return { ok: true, revision: 8, keyMask: 'sk-****main', sttKeyMask: 'sk-s****i-82' };
+      }
+      return { ok: true };
+    }
+  });
+  await new Promise((r) => setTimeout(r, 25));
+  const sfChip = sbUi.elements.sttPresetGrid.children.find((c) => c.getAttribute('data-stt-preset') === 'siliconflow');
+  assert.ok(sfChip, '应存在硅基流动 STT 预设按钮');
+  sfChip.click();
+  assert.strictEqual(sbUi.elements.inputSttBaseUrl.value, 'https://api.siliconflow.cn/v1');
+  assert.strictEqual(sbUi.elements.inputSttModel.value, 'FunAudioLLM/SenseVoiceSmall');
+  sbUi.elements.inputSttEnabled.checked = true;
+  sbUi.elements.inputSttEnabled.dispatchEvent({ type: 'change' });
+  sbUi.elements.inputSttApiKey.value = 'sk-stt-ui-82';
+  sbUi.elements.inputSttApiKey.dispatchEvent({ type: 'input' });
+  sbUi.elements.btnTestStt.click();
+  await new Promise((r) => setTimeout(r, 25));
+  const testSttMsg = sbUi.sentMessages.find((m) => m.type === 'AI_STT_TEST');
+  assert.ok(testSttMsg && testSttMsg.sttConfig && testSttMsg.sttConfig.sttApiKey === 'sk-stt-ui-82', '点击测试 STT 应携带界面密钥');
+  sbUi.elements.btnSave.click();
+  await new Promise((r) => setTimeout(r, 25));
+  assert.ok(savedUiCfg && savedUiCfg.sttEnabled === true && savedUiCfg.sttMode === 'custom' && savedUiCfg.sttApiKey === 'sk-stt-ui-82', '保存配置应提交完整 STT 字段');
+  assert.strictEqual(sbUi.elements.inputSttApiKey.value, '', '保存后应清空 STT 明文密钥输入并转掩码显示');
+
+  // Helper：单选与多选控件点击状态同步
+  const bindRadioPair = (lbl, radio, group) => {
+    radio.addEventListener('click', () => {
+      group.forEach((r) => { r.checked = (r === radio); });
+    });
+    lbl.addEventListener('click', (ev) => {
+      if (ev && ev.target === radio) return;
+      group.forEach((r) => { r.checked = (r === radio); });
+    });
+  };
+  const bindCheckboxPair = (lbl, cb) => {
+    cb.addEventListener('click', () => { cb.checked = !cb.checked; });
+    lbl.addEventListener('click', (ev) => {
+      if (ev && ev.target === cb) return;
+      cb.checked = !cb.checked;
+    });
+  };
+
+  // Part D1 & D2：本题绑定音源的 STT 转写，以及缺少 STT 配置时的待核对状态
+  for (const sttReady of [true, false]) {
+    let transcribeCalls = 0;
+    let capturedChatPayload = null;
+    let submitCount = 0;
+    let receipts = [];
+    const sbAudio = loadContentSandbox({
+      fastTimers: true,
+      hash: '#/course-v1:org+demo_course+2025_01/courseware/u8/u8g50/u8g51/u8g52/p_1',
+      onRuntimeMessage: async (msg) => {
+        if (msg.type === 'GET_ONBOARD_STATE') return { ok: true, ack: true, guide: true };
+        if (msg.type === 'GET_AI_CONFIG') {
+          return {
+            ok: true,
+            configured: true,
+            hostGranted: true,
+            model: 'gpt-test',
+            sttEnabled: sttReady,
+            sttConfigured: sttReady,
+            sttHostGranted: sttReady,
+            sttModel: 'FunAudioLLM/SenseVoiceSmall',
+            sttCacheSig: 'fixture-stt-82'
+          };
+        }
+        if (msg.type === 'CDP_ATTACH' || msg.type === 'CDP_DETACH') return { ok: true };
+        if (msg.type === 'TRANSCRIBE_AUDIO') {
+          transcribeCalls++;
+          return { ok: true, transcript: 'The train arrives at nine.', model: 'FunAudioLLM/SenseVoiceSmall', latencyMs: 28 };
+        }
+        if (msg.type === 'CDP_SCREENSHOT') {
+          return { ok: true, dataUrl: 'data:image/jpeg;base64,/9j/4AAQ' };
+        }
+        if (msg.type === 'AI_CHAT') {
+          capturedChatPayload = msg.payload;
+          return {
+            ok: true,
+            structured: { answers: [{ index: 1, choice: 'B' }] },
+            rawText: '{"answers":[{"index":1,"choice":"B"}]}',
+            visionUsed: false,
+            visionFallback: false
+          };
+        }
+        if (msg.type === 'GET_SUBMIT_RECEIPT') {
+          return { ok: true, receipts: receipts.slice() };
+        }
+        return { ok: true };
+      }
+    });
+    try {
+      const { api, doc, h, localStore } = sbAudio;
+      await api.boot();
+      const mainWrap = h('div', { class: 'pclayout--main', rect: { left: 0, top: 0, width: 800, height: 600 } });
+      const audioMat = h('div', { class: 'audio-material' }, [
+        h('audio', { src: 'https://clio-audios.unipus.cn/test-q1.mp3' }),
+      ]);
+      const rA = h('input', { type: 'radio', name: 'q1' });
+      const rB = h('input', { type: 'radio', name: 'q1' });
+      const lblA = h('label', {}, [rA, ' A. At 8']);
+      const lblB = h('label', {}, [rB, ' B. At 9']);
+      bindRadioPair(lblA, rA, [rA, rB]);
+      bindRadioPair(lblB, rB, [rA, rB]);
+      const qBox = h('div', { class: 'questions--question' }, [
+        h('div', { text: '1. When does the train arrive?' }),
+        h('div', { class: 'single-choice--options' }, [lblA, lblB])
+      ]);
+      const subBtn = h('button', { type: 'button', text: '提交', rect: { left: 200, top: 380, width: 80, height: 34 } });
+      subBtn.addEventListener('click', () => {
+        submitCount++;
+        receipts.push(mockFinalSubmitReceipt(Date.now(), { path: '/course/api/v3/submit/u8g52' }));
+        subBtn.remove();
+        mainWrap.appendChild(h('div', { class: 'score-box', text: '本次得分：100分' }));
+        mainWrap.appendChild(h('button', { type: 'button', text: '再做一次' }));
+      });
+      mainWrap.appendChild(audioMat);
+      mainWrap.appendChild(qBox);
+      mainWrap.appendChild(subBtn);
+      doc.body.appendChild(mainWrap);
+
+      await api.runAiFlowFromMainBtn('objective_choice', true);
+      if (sttReady) {
+        assert.strictEqual(transcribeCalls, 1, '已配置 STT 时应自动调用 TRANSCRIBE_AUDIO 转写');
+        assert.ok(capturedChatPayload && String(capturedChatPayload.materialText || '').includes('The train arrives at nine.'), '转写文本应注入 materialText');
+        assert.strictEqual(submitCount, 1, '转写解锁后应填入答案并提交');
+        assert.ok(localStore.getItem('unipusHelperSttCacheV1'), '应将听力转写写入 unipusHelperSttCacheV1 本地缓存');
+      } else {
+        assert.strictEqual(submitCount, 0, '未配置 STT 时听力缺失必须停于待核状态不得误提交');
+      }
+    } finally {
+      sbAudio.cleanup();
+    }
+  }
+
+  // Part D3 & D4：仅图片缺失场景 CDP_SCREENSHOT + visionUsed 放行 vs visionFallback 停于待核
+  for (const visionOk of [true, false]) {
+    let shotCalls = 0;
+    let imgChatPayload = null;
+    let submitCount = 0;
+    let receipts = [];
+    const sbImg = loadContentSandbox({
+      fastTimers: true,
+      hash: '#/course-v1:org+demo_course+2025_01/courseware/u8/u8g60/u8g61/u8g62/p_1',
+      onRuntimeMessage: async (msg) => {
+        if (msg.type === 'GET_ONBOARD_STATE') return { ok: true, ack: true, guide: true };
+        if (msg.type === 'GET_AI_CONFIG') return { ok: true, configured: true, hostGranted: true, model: 'gpt-vision', sttConfigured: false };
+        if (msg.type === 'CDP_ATTACH' || msg.type === 'CDP_DETACH') return { ok: true };
+        if (msg.type === 'CDP_SCREENSHOT') {
+          shotCalls++;
+          return { ok: true, dataUrl: 'data:image/jpeg;base64,/9j/4AAQSkZJRg==' };
+        }
+        if (msg.type === 'AI_CHAT') {
+          imgChatPayload = msg.payload;
+          return {
+            ok: true,
+            structured: { answers: [{ index: 1, choice: 'A' }] },
+            rawText: '{"answers":[{"index":1,"choice":"A"}]}',
+            visionUsed: visionOk,
+            visionFallback: !visionOk
+          };
+        }
+        if (msg.type === 'GET_SUBMIT_RECEIPT') {
+          return { ok: true, receipts: receipts.slice() };
+        }
+        return { ok: true };
+      }
+    });
+    try {
+      const { api, doc, h } = sbImg;
+      await api.boot();
+      const rImgA = h('input', { type: 'radio', name: 'qimg' });
+      const rImgB = h('input', { type: 'radio', name: 'qimg' });
+      const lblImgA = h('label', {}, [rImgA, ' A. Steady growth']);
+      const lblImgB = h('label', {}, [rImgB, ' B. Sharp decline']);
+      bindRadioPair(lblImgA, rImgA, [rImgA, rImgB]);
+      bindRadioPair(lblImgB, rImgB, [rImgA, rImgB]);
+      const mainWrap = h('div', { class: 'pclayout--main', rect: { left: 0, top: 0, width: 800, height: 600 } }, [
+        h('img', { src: 'https://ucontent.unipus.cn/img/chart.png', rect: { left: 40, top: 60, width: 320, height: 180 } }),
+        h('div', { class: 'questions--question' }, [
+          h('div', { text: '1. What does the chart show?' }),
+          h('div', { class: 'single-choice--options' }, [lblImgA, lblImgB])
+        ])
+      ]);
+      const subBtn = h('button', { type: 'button', text: '提交', rect: { left: 200, top: 380, width: 80, height: 34 } });
+      subBtn.addEventListener('click', () => {
+        submitCount++;
+        receipts.push(mockFinalSubmitReceipt(Date.now(), { path: '/course/api/v3/submit/u8g62' }));
+        subBtn.remove();
+        mainWrap.appendChild(h('div', { class: 'score-box', text: '本次得分：100分' }));
+        mainWrap.appendChild(h('button', { type: 'button', text: '再做一次' }));
+      });
+      mainWrap.appendChild(subBtn);
+      doc.body.appendChild(mainWrap);
+
+      await api.runAiFlowFromMainBtn('objective_choice', true);
+      assert.ok(shotCalls >= 1, '图片缺失时应调用 CDP_SCREENSHOT 采集题目区截图');
+      assert.ok(imgChatPayload && String(imgChatPayload.screenshotDataUrl || '').startsWith('data:image/'), 'AI_CHAT 应携带 screenshotDataUrl');
+      if (visionOk) {
+        assert.strictEqual(submitCount, 1, 'visionUsed=true 时图片题应自动填写并提交');
+      } else {
+        assert.strictEqual(submitCount, 0, 'visionFallback=true 时应保守停于待核不误提交');
+      }
+    } finally {
+      sbImg.cleanup();
+    }
+  }
+
+  // Part E：原生多选 [class*="multi-choice"] checkbox 精确勾选与错项反选
+  const sbMulti = loadContentSandbox({ fastTimers: true });
+  try {
+    const { api, doc, h } = sbMulti;
+    const makeCbOpt = (initialChecked, text) => {
+      const cb = h('input', { type: 'checkbox' });
+      cb.checked = !!initialChecked;
+      const lbl = h('label', {}, [cb, text]);
+      bindCheckboxPair(lbl, cb);
+      return { cb, lbl };
+    };
+    const optA = makeCbOpt(false, ' A. Alpha');
+    const optB = makeCbOpt(true, ' B. Beta');
+    const optC = makeCbOpt(false, ' C. Gamma');
+    const optD = makeCbOpt(false, ' D. Delta');
+    doc.body.appendChild(h('div', { class: 'questions--question' }, [
+      h('div', { text: '1. Select two valid factors.' }),
+      h('div', { class: 'multi-choice--options' }, [optA.lbl, optB.lbl, optC.lbl, optD.lbl])
+    ]));
+    assert.strictEqual(api.detectPageProfile().pageKind, 'objective_choice');
+    const extracted = api.extractPageForAi('objective_choice');
+    assert.strictEqual(extracted.items[0].isMulti, true, '多选面板应识别 isMulti=true');
+    const appliedCnt = await api.applyObjectiveChoice({ structured: { answers: [{ index: 1, choice: 'ac' }] } });
+    assert.strictEqual(appliedCnt, 1, '多选应用成功计数应为 1');
+    assert.strictEqual(optA.cb.checked, true, 'A 应被勾选');
+    assert.strictEqual(optB.cb.checked, false, '预先误勾的 B 应被取消');
+    assert.strictEqual(optC.cb.checked, true, 'C 应被勾选');
+    assert.strictEqual(optD.cb.checked, false, 'D 保持未勾选');
+  } finally {
+    sbMulti.cleanup();
+  }
+
+  // Part F：speaking_open 多模态复述与低分重写重练（pronunciationRewriteHint）
+  let spkEvalScores = [72, 75, 93];
+  let spkEvalIdx = 0;
+  let spkUpSeq = 0;
+  let spkUserstate = { p_1: { c_1: {} } };
+  let spkAnswerList = {};
+  const spkAiRequests = [];
+  const spkReactProps = {
+    get userstate() { return spkUserstate; },
+    courseSummaryActions: { setUserAnswer: (idx, obj) => { spkAnswerList[idx] = JSON.parse(JSON.stringify(obj)); } },
+    userstateActions: { saveData: (n) => { if (n) spkUserstate = JSON.parse(JSON.stringify(n)); } }
+  };
+  const sbSpkOpen = loadContentSandbox({
+    fastTimers: true,
+    hash: '#/course-v1:org+demo_course+2025_01/courseware/u8/u8g70/u8g71/u8g72/p_1',
+    onRuntimeMessage: async (msg) => {
+      if (msg.type === 'GET_ONBOARD_STATE') return { ok: true, ack: true, guide: true };
+      if (msg.type === 'GET_AI_CONFIG') return { ok: true, configured: true, hostGranted: true, model: 'gpt-vision', sttConfigured: false };
+      if (msg.type === 'CDP_SCREENSHOT') return { ok: true, dataUrl: 'data:image/jpeg;base64,/9j/4AAQSkZJRg==' };
+      if (msg.type === 'AI_CHAT') {
+        spkAiRequests.push(msg.payload);
+        if (msg.payload && msg.payload.pronunciationRewriteHint) {
+          return {
+            ok: true,
+            structured: { answer: 'People save clean water at home every day.', ideas: ['节约用水'] },
+            rawText: '{"answer":"People save clean water at home every day."}',
+            visionUsed: true
+          };
+        }
+        return {
+          ok: true,
+          structured: { answer: 'Comprehensive environmental initiatives ameliorate urban sustainability.' },
+          rawText: '{"answer":"Comprehensive environmental initiatives ameliorate urban sustainability."}',
+          visionUsed: true
+        };
+      }
+      if (msg.type === 'TTS') return { ok: true, b64: Buffer.from('RIFF_TTS_82_' + (msg.voice || '')).toString('base64') };
+      if (msg.type === 'CDP_ATTACH' || msg.type === 'CDP_DETACH') return { ok: true };
+      if (msg.type === 'EVAL') return { ok: true, value: String(vm.runInContext(msg.expr, sbSpkOpen.ctx)) };
+      return { ok: true };
+    },
+    fetch: async (url) => {
+      const u = String(url);
+      if (u.includes('/course/api/v3/clio/sig')) return new MockResponse({ timestamp: '1700000300', sig: 'sig-82f' }, { status: 200 });
+      if (u.includes('/media/user_resource/cms/token')) {
+        spkUpSeq++;
+        return new MockResponse({
+          upToken: 'utok-82f',
+          fileKey: 'u8g72/q' + spkUpSeq + '.wav',
+          domain: 'https://cdn.example.com',
+          zone: 'z0'
+        }, { status: 200 });
+      }
+      if (u.includes('upload.qiniup.com')) return new MockResponse({ ok: true }, { status: 200 });
+      return new MockResponse({}, { status: 404 });
+    }
+  });
+  try {
+    const { doc, win, h, localStore, api } = sbSpkOpen;
+    doc.cookie = 'csrftoken=csrf-82f';
+    localStore.setItem('userInfo', JSON.stringify({ userId: 'stu_82f', open_id: '8282828282828282828282828282828f' }));
+    localStore.setItem('unipusHelperRetryMin', '90');
+    localStore.setItem('unipusHelperRetryMaxCount', '1');
+    win.AudioContext = class {
+      async decodeAudioData() { return { duration: 1.4, numberOfChannels: 1, sampleRate: 16000, getChannelData: () => new Float32Array(2400) }; }
+      async close() {}
+    };
+    win.OfflineAudioContext = class {
+      constructor(_c, l) { this._len = Math.max(1, l || 2400); }
+      createBufferSource() { return { playbackRate: { value: 1 }, connect: () => {}, start: () => {} }; }
+      get destination() { return {}; }
+      async startRendering() { return { getChannelData: () => new Float32Array(this._len) }; }
+    };
+    sbSpkOpen.ctx.WebSocket = class {
+      constructor() {
+        this.readyState = 1;
+        setTimeout(() => { if (this.onopen) this.onopen(); }, 0);
+      }
+      send(data) {
+        if (typeof data === 'string' && data.includes('"stop"')) {
+          const sc = spkEvalScores[Math.min(spkEvalIdx, spkEvalSeqLengthFallback())] || spkEvalScores[spkEvalScores.length - 1];
+          spkEvalIdx++;
+          setTimeout(() => {
+            if (this.onmessage) {
+              this.onmessage({
+                data: JSON.stringify({
+                  code: 0,
+                  finalResult: {
+                    url: '',
+                    result: {
+                      total: sc,
+                      accuracy: sc,
+                      fluency: sc,
+                      completeness: 100,
+                      details: [{ word: 'ameliorate', score: 52 }]
+                    }
+                  }
+                })
+              });
+            }
+          }, 0);
+        }
+      }
+      close() {}
+    };
+    function spkEvalSeqLengthFallback() { return spkEvalScores.length - 1; }
+
+    await api.boot();
+    const indiv = h('div', { class: 'individual-presentation--wrapper' }, [
+      h('div', { class: 'individual-presentation--text', text: 'Retell the chart above in English.' }),
+      h('div', { class: 'record-circle-player' })
+    ]);
+    indiv['__reactInternalInstance$r'] = {
+      _currentElement: { _owner: { _instance: { props: spkReactProps }, _currentElement: { _owner: null } } }
+    };
+    const mainWrap = h('div', { class: 'pclayout--main', rect: { left: 0, top: 0, width: 800, height: 600 } }, [
+      h('img', { src: 'https://ucontent.unipus.cn/img/retell-82.png', rect: { left: 40, top: 60, width: 300, height: 180 } }),
+      indiv
+    ]);
+    doc.body.appendChild(mainWrap);
+
+    const resSpk = await api.evalAndInjectSpeakingOpenPage('Comprehensive environmental initiatives ameliorate urban sustainability.', 0);
+    assert.ok(resSpk && resSpk.ev && resSpk.ev.total === 93, 'speaking_open 低分经重写后达标应写入 93 分');
+    const rwReq = spkAiRequests.find((r) => r && r.pronunciationRewriteHint);
+    assert.ok(rwReq && rwReq.pronunciationRewriteHint.includes('ameliorate'), '连续低分时应附带 pronunciationRewriteHint 与弱词提示请求 AI 重写');
+    assert.ok(String(rwReq.screenshotDataUrl || '').startsWith('data:image/'), '多模态复述重写请求应保留题目截图上下文');
+    const injectedJson = JSON.stringify(spkUserstate) + JSON.stringify(spkAnswerList);
+    assert.ok(injectedJson.includes('93'), '重写重评后的 93 分应注入 React 作答态');
+  } finally {
+    sbSpkOpen.cleanup();
+  }
+});
+
+
+function mountMediaReviewExercise(sb, materials, sidebarMaterials = []) {
+  const { doc, h } = sb;
+  const panel = h('div', { class: 'pclayout--main', rect: { left: 400, top: 25, width: 560, height: 500 } }, [
+    ...materials,
+    h('div', { class: 'questions--question' }, [
+      h('div', { text: '1. Which observation is supported by the source?' }),
+      h('div', { class: 'single-choice--options' }, [
+        h('label', {}, [h('input', { type: 'radio', name: 'demo' }), ' A. One']),
+        h('label', {}, [h('input', { type: 'radio', name: 'demo' }), ' B. Two'])
+      ])
+    ])
+  ]);
+  const root = h('div', { id: 'rootContainer', class: 'pclayout', rect: { left: 0, top: 0, width: 1240, height: 950 } },
+    [...sidebarMaterials, panel]);
+  doc.body.appendChild(root);
+  return root;
+}
+
+function mediaReviewSandbox(runtimeHandler, overrides) {
+  return loadContentSandbox(Object.assign({
+    fastTimers: true,
+    hash: '#/course-v1:local+materials+fixture/courseware/u8/u8g1/u8g2/p_1',
+    onRuntimeMessage: (msg) => {
+      if (msg.type === 'GET_ONBOARD_STATE') return { ok: true, ack: true, guide: true };
+      if (msg.type === 'GET_AI_CONFIG') return {
+        ok: true, configured: true, hostGranted: true, model: 'fixture-vision',
+        sttEnabled: true, sttConfigured: true, sttHostGranted: true, sttModel: 'fixture-whisper', sttCacheSig: 'fixture-whisper-v1',
+        originPattern: 'https://api.example.test/*', serviceSig: 'svc:' + 'a'.repeat(64), configStamp: 'v1'
+      };
+      return runtimeHandler(msg);
+    },
+  }, overrides));
+}
+
+test('83.material_screenshot_coverage: 漏图以及旧缓存不能解除待核对', async () => {
+  for (const chartLocation of ['covered', 'sidebar', 'clipped', 'transparent', 'transparent-parent']) {
+    let shotCount = 0;
+    const sb = mediaReviewSandbox((msg) => {
+      if (msg.type === 'CDP_SCREENSHOT') {
+        shotCount++;
+        return { ok: true, dataUrl: 'data:image/jpeg;base64,QUJD' };
+      }
+      return { ok: true };
+    });
+    try {
+      const chart = sb.h('img', {
+        src: 'https://ucontent.unipus.cn/test-fixtures/chart.png',
+        rect: { left: chartLocation === 'sidebar' ? 20 : 415, top: chartLocation === 'clipped' ? 465 : 70, width: 260, height: 100 },
+        style: chartLocation === 'transparent' ? { opacity: '0' } : {},
+      });
+      const material = chartLocation === 'transparent-parent' ? sb.h('div', { style: { opacity: '0' } }, [chart]) : chart;
+      mountMediaReviewExercise(sb, chartLocation === 'sidebar' ? [] : [material], chartLocation === 'sidebar' ? [material] : []);
+      await sb.api.boot();
+      await sb.api.refreshAiConfigState(true);
+      const current = sb.api.extractPageForAi('objective_choice');
+      assert.strictEqual(current.materialStatus.images, 'missing');
+      const cached = {
+        mediaSig: current.mediaSig, materialStatus: { images: 'vision_verified', imageCoverageVerified: true, uncaptionedImgCount: 1 },
+      };
+      const visionResult = { ok: true, visionUsed: true, visionFallback: false };
+      let effective = sb.api.resolveEffectiveMaterialState(current, cached, visionResult);
+      assert.strictEqual(effective.materialStatus.images, 'missing', '旧缓存缺少题图覆盖证据');
+      assert.strictEqual(sb.api.resolveEffectiveMaterialState(null, cached, visionResult).materialStatus.images, 'missing');
+
+      await sb.api.enrichAiPayloadMedia('objective_choice', current);
+      sb.api.applyVisionVerificationResultToPayload(current, visionResult);
+      assert.strictEqual(shotCount, chartLocation === 'covered' ? 1 : 0, chartLocation);
+      assert.strictEqual(current.materialStatus.images, chartLocation === 'covered' ? 'vision_verified' : 'missing');
+      const reasons = sb.api.getAiPendingReviewReasons(visionResult, current.missingMaterials, {
+        willSubmit: true, materialStatus: current.materialStatus,
+      });
+      assert.strictEqual(reasons.some((s) => s.includes('无文字说明的图片')), chartLocation !== 'covered');
+      if (chartLocation === 'covered') {
+        const record = { mediaSig: current.mediaSig, materialStatus: current.materialStatus };
+        effective = sb.api.resolveEffectiveMaterialState(sb.api.extractPageForAi('objective_choice'), record, visionResult);
+        assert.strictEqual(effective.materialStatus.images, 'vision_verified');
+      }
+    } finally {
+      sb.cleanup();
+    }
+  }
+});
+
+test('83a.canvas_material_requires_current_vision: Canvas 题图漏拍或视觉降级时保留待核对', async () => {
+  for (const scenario of ['blocked', 'fallback', 'covered']) {
+    const sb = mediaReviewSandbox((msg) => {
+      if (msg.type === 'CDP_SCREENSHOT') return scenario === 'blocked' ? { ok: false } : { ok: true, dataUrl: 'data:image/jpeg;base64,QUJD' };
+      return { ok: true };
+    });
+    try {
+      const { doc, h, api } = sb;
+      const canvas = h('canvas', { rect: { left: 410, top: 60, width: 260, height: 110 } });
+      canvas.toDataURL = () => 'data:image/png;base64,QUJD';
+      const main = h('main', { class: 'pclayout--main', rect: { left: 310, top: 30, width: 650, height: 420 } }, [
+        h('p', { text: 'Use the graph to answer the question.' }),
+        canvas,
+        h('input', { type: 'text', rect: { left: 415, top: 240, width: 185, height: 30 } })
+      ]);
+      doc.body.appendChild(main);
+      await api.boot();
+      await api.refreshAiConfigState(true);
+      const payload = api.extractPageForAi('generic_exercise');
+      assert.strictEqual(payload.materialStatus.uncaptionedCanvasCount, 1);
+      if (scenario === 'blocked') payload.screenshotDataUrl = 'data:image/jpeg;base64,AAAA';
+      await api.enrichAiPayloadMedia('generic_exercise', payload);
+      const answer = { ok: true, visionUsed: true, visionFallback: scenario === 'fallback' };
+      api.applyVisionVerificationResultToPayload(payload, answer);
+      const reasons = api.getAiPendingReviewReasons(answer, payload.missingMaterials, { willSubmit: true, materialStatus: payload.materialStatus });
+      assert.strictEqual(reasons.some((reason) => reason.includes('无文字说明的图片')), scenario !== 'covered', scenario);
+      if (scenario === 'covered') {
+        const cached = { mediaSig: payload.mediaSig, materialStatus: payload.materialStatus };
+        const current = api.extractPageForAi('generic_exercise');
+        assert.strictEqual(api.resolveEffectiveMaterialState(current, cached, answer).materialStatus.images, 'missing');
+        canvas.toDataURL = () => 'data:image/png;base64,REVG';
+        assert.notStrictEqual(api.extractPageForAi('generic_exercise').mediaSig, payload.mediaSig, '同一 Canvas 重绘后需重新识别');
+      }
+    } finally {
+      sb.cleanup();
+    }
+  }
+});
+
+test('84.listening_coverage_and_playback: 仅转写本题绑定的单一音源，且不影响播放器', async () => {
+  const prefix = 'https://ucontent.unipus.cn/test-fixtures/';
+  let clicks = 0;
+  const transfers = [];
+  let mediaSinceCalls = 0;
+  const sb = mediaReviewSandbox((msg) => {
+    if (msg.type === 'GET_MEDIA_SINCE') {
+      mediaSinceCalls++;
+      return { ok: true, urls: [prefix + 'unrelated-preview.mp3'] };
+    }
+    if (msg.type === 'TRANSCRIBE_AUDIO') {
+      transfers.push(msg.audioUrl);
+      return { ok: true, transcript: 'The first segment introduces the topic.' };
+    }
+    return { ok: true };
+  });
+  try {
+    const play = sb.h('button', { type: 'button', text: 'Play' });
+    play.addEventListener('click', () => { clicks++; });
+    const playerAudio = sb.h('audio', {});
+    playerAudio.paused = true;
+    playerAudio.currentTime = 7;
+    const player = sb.h('div', { class: 'audio-material' }, [
+      sb.h('div', { class: 'audio-player' }, [play, playerAudio]),
+    ]);
+    const root = mountMediaReviewExercise(sb, [player]);
+    const other = sb.h('audio', { src: prefix + 'outside.mp3' });
+    other.currentTime = 27;
+    other.paused = true;
+    let unrelatedPauses = 0;
+    other.pause = () => { unrelatedPauses++; };
+    sb.doc.body.appendChild(other);
+
+    await sb.api.boot();
+    await sb.api.refreshAiConfigState(true);
+    const first = sb.api.extractPageForAi('objective_choice');
+    await sb.api.enrichAiPayloadMedia('objective_choice', first);
+    assert.strictEqual(first.materialStatus.listening, 'missing');
+    assert.strictEqual(mediaSinceCalls, 0, '音源不明时不使用标签页的网络媒体日志');
+    assert.deepStrictEqual(transfers, []);
+    assert.strictEqual(clicks, 0);
+    assert.strictEqual(playerAudio.currentTime, 7);
+    assert.strictEqual(playerAudio.paused, true);
+    assert.strictEqual(other.currentTime, 27);
+    assert.strictEqual(unrelatedPauses, 0);
+
+    playerAudio.appendChild(sb.h('source', { src: prefix + 'intro.mp3' }));
+    const bound = sb.api.extractPageForAi('objective_choice');
+    await sb.api.enrichAiPayloadMedia('objective_choice', bound);
+    assert.strictEqual(bound.materialStatus.listening, 'transcribed');
+    assert.deepStrictEqual(transfers, [prefix + 'intro.mp3']);
+
+    root.appendChild(sb.h('audio', { src: prefix + 'second.mp3' }));
+    const multi = sb.api.extractPageForAi('objective_choice');
+    await sb.api.enrichAiPayloadMedia('objective_choice', multi);
+    assert.strictEqual(multi.materialStatus.listening, 'missing');
+    assert.strictEqual(transfers.length, 1, '多段音源不发起新的转写');
+    const effective = sb.api.resolveEffectiveMaterialState(multi, { materialStatus: bound.materialStatus }, {});
+    assert.strictEqual(effective.materialStatus.listening, 'missing', '不使用旧缓存抹去缺失提示');
+  } finally {
+    sb.cleanup();
+  }
+});
+
+test('85.listening_shared_request_and_abort: 同题共用转写，取消停止前端与后台下载', async () => {
+  let releaseStt;
+  const sb = mediaReviewSandbox((msg) => {
+    if (msg.type === 'TRANSCRIBE_AUDIO') return new Promise((resolve) => { releaseStt = resolve; });
+    return { ok: true };
+  });
+  try {
+    mountMediaReviewExercise(sb, [sb.h('audio', { src: 'https://ucontent.unipus.cn/test-fixtures/track.mp3' })]);
+    await sb.api.boot();
+    await sb.api.refreshAiConfigState(true);
+    const run = () => sb.api.runAiAssist('objective_choice', { autoAction: 'ref' });
+    const requests = [run(), run()];
+    for (let i = 0; !releaseStt && i < 24; i++) await new Promise((resolve) => setImmediate(resolve));
+    assert.ok(releaseStt, '本地转写请求应已发出');
+    const transfers = sb.runtimeCalls.filter((msg) => msg.type === 'TRANSCRIBE_AUDIO');
+    assert.strictEqual(transfers.length, 1);
+    assert.ok(transfers[0].reqId);
+
+    sb.api.requestAbort();
+    assert.ok((await Promise.all(requests)).every((res) => res === null));
+    assert.deepStrictEqual(sb.runtimeCalls.filter((m) => m.type === 'AI_ABORT').map((m) => m.reqId), [transfers[0].reqId]);
+    assert.strictEqual(sb.runtimeCalls.some((m) => m.type === 'AI_CHAT'), false);
+    releaseStt({ ok: true, transcript: 'This delayed result is not used after cancellation.' });
+    await new Promise((resolve) => setImmediate(resolve));
+    assert.strictEqual(sb.localStore.getItem('unipusHelperSttCacheV1'), null);
+  } finally {
+    sb.cleanup();
+  }
+
+  const route = 'https://ucontent.unipus.cn/_utalk2_default/pc.html';
+  const sender = { id: 'ext-test-id', url: route, tab: { id: 101, url: route } };
+  for (const stoppingDuring of ['download', 'response-body']) {
+    let started;
+    let signal;
+    let releaseBody;
+    const inFlight = new Promise((resolve) => { started = resolve; });
+    let transfers = 0;
+    const bg = loadBackgroundSandbox({
+      grantedOrigins: ['https://api.example.test/*'],
+      fetch: (url, opts) => {
+        transfers++;
+        if (stoppingDuring === 'response-body') {
+          if (url.endsWith('.mp3')) return Promise.resolve({
+            ok: true,
+            status: 200,
+            headers: { get: (name) => name === 'content-type' ? 'audio/mpeg' : null },
+            body: mockMediaStream([Buffer.from('ID3 fixture bytes')]),
+          });
+          signal = opts.signal;
+          return Promise.resolve({
+            ok: true,
+            status: 200,
+            text: () => new Promise((resolve) => {
+              releaseBody = resolve;
+              started();
+            }),
+          });
+        }
+        signal = opts.signal;
+        return new Promise((_resolve, reject) => {
+          signal.addEventListener('abort', () => reject(Object.assign(new Error('cancelled'), { name: 'AbortError' })), { once: true });
+          started();
+        });
+      },
+    });
+    const configured = await bg.exportsObj.saveAiConfig({
+      baseUrl: 'https://api.example.test/v1', apiKey: 'sk-fixture',
+      model: 'fixture-model', sttEnabled: true, sttMode: 'custom',
+      sttBaseUrl: 'https://api.example.test/v1', sttApiKey: 'sk-fixture-stt', sttModel: 'fixture-whisper',
+    }, false);
+    assert.ok(configured.revision > 0, configured.err);
+    const send = (msg) => new Promise((resolve) => bg.listeners.onMessage(msg, sender, resolve));
+    const request = {
+      type: 'TRANSCRIBE_AUDIO', reqId: 'stt-fixture-cancel', configStamp: String(configured.revision),
+      audioUrl: 'https://ucontent.unipus.cn/test-fixtures/track.mp3',
+    };
+    const stale = await send({ ...request, reqId: 'stt-expired', requestDeadlineAt: Date.now() - 1 });
+    assert.strictEqual(stale.code, 'TIMEOUT');
+    assert.strictEqual(transfers, 0, '过期请求不下载音频');
+    const backgroundResult = send(request);
+    await inFlight;
+    assert.strictEqual((await send({ type: 'AI_ABORT', reqId: request.reqId })).aborted, 1);
+    assert.strictEqual(signal.aborted, true);
+    if (releaseBody) releaseBody('{"text":"A delayed response body."}');
+    assert.strictEqual((await backgroundResult).code, 'ABORTED');
+    assert.strictEqual(transfers, stoppingDuring === 'download' ? 1 : 2, stoppingDuring);
+  }
+});
+
+test('86.ai_wait_diagnostics: 末次限时与整轮等待不同，界面单列材料准备', async () => {
+  const clock = createFakeTimers();
+  const elapsed = [];
+  const bg = loadBackgroundSandbox({
+    Date: clock.DateProxy,
+    grantedOrigins: ['https://api.example.test/*'],
+    fetch: (_url, { signal }) => new Promise((_resolve, reject) => {
+      const sentAt = clock.getNow();
+      signal.addEventListener('abort', () => {
+        elapsed.push(clock.getNow() - sentAt);
+        reject(Object.assign(new Error('mock deadline'), { name: 'AbortError' }));
+      }, { once: true });
+      if (started === false) started = true;
+    }),
+  });
+  let started = false;
+  bg.ctx.setTimeout = clock.setTimeoutFn;
+  bg.ctx.clearTimeout = clock.clearTimeoutFn;
+  const cfg = await bg.exportsObj.saveAiConfig({
+    baseUrl: 'https://api.example.test/v1', apiKey: 'sk-fixture', model: 'fixture-model',
+  }, false);
+  let result;
+  const begin = clock.getNow();
+  const pending = bg.exportsObj.handleAiChat({
+    taskType: 'free_chat', reqId: 'wait-fixture', configStamp: cfg.revision,
+    payload: { question: 'Describe the fixture.' },
+  }, { tab: { id: 17 } }).then((res) => { result = res; });
+  for (let i = 0; !started && !result && i < 1800; i++) await new Promise((resolve) => setImmediate(resolve));
+  assert.ok(started);
+  for (let i = 0; !result && i < 1300; i++) {
+    await new Promise((resolve) => setImmediate(resolve));
+    if (!result) clock.advance(50);
+  }
+  assert.ok(result);
+  await pending;
+  assert.deepStrictEqual(elapsed, [45000, 16800]);
+  assert.strictEqual(clock.getNow() - begin, 63000);
+  assert.strictEqual(result.retryUsed, 1);
+  assert.strictEqual(result.attemptTimeoutMs, 16800);
+  assert.match(result.err, /接口等待 63\.0 秒后超时.*17 秒/);
+
+  const uiClock = createFakeTimers();
+  const sb = mediaReviewSandbox((msg) => {
+    if (msg.type === 'CDP_SCREENSHOT') {
+      uiClock.advance(2300);
+      return { ok: true, dataUrl: 'data:image/jpeg;base64,QUJD' };
+    }
+    if (msg.type === 'AI_CHAT') {
+      uiClock.advance(63000);
+      return result;
+    }
+    return { ok: true };
+  }, { Date: uiClock.DateProxy });
+  try {
+    mountMediaReviewExercise(sb, [sb.h('img', {
+      src: 'https://ucontent.unipus.cn/test-fixtures/chart.png',
+      rect: { left: 415, top: 75, width: 260, height: 100 },
+    })]);
+    await sb.api.boot();
+    await sb.api.refreshAiConfigState(true);
+    await sb.api.runAiAssist('objective_choice', { autoAction: 'ref' });
+    assert.strictEqual(sb.api.aiLastError?.code, 'TIMEOUT');
+    assert.match(sb.api.aiLastError.err, /接口等待 63\.0 秒后超时.*17 秒.*重试 1 次.*题面准备 2\.3 秒/);
+  } finally {
+    sb.cleanup();
+  }
+});
+
+
+test('87.ai_preparation_lifecycle: 参考转写可取消，清理与切节拒绝迟到的材料，计时不重扫题面', async () => {
+  for (const action of ['cancel', 'clear', 'navigation']) {
+    let releaseTranscript;
+    const sb = mediaReviewSandbox((msg) => {
+      if (msg.type === 'TRANSCRIBE_AUDIO') return new Promise((resolve) => { releaseTranscript = resolve; });
+      if (msg.type === 'AI_CHAT') return { ok: false, code: 'ABORTED' };
+      return { ok: true };
+    });
+    try {
+      mountMediaReviewExercise(sb, [sb.h('audio', { src: 'https://ucontent.unipus.cn/test-fixtures/study.mp3' })]);
+      await sb.api.boot();
+      await sb.api.refreshAiConfigState(true);
+      sb.api.setWorkMode('ai');
+      sb.api.renderAiCardState();
+      sb.api.uiAiBody.querySelector('.uh-ai-run-btn').click();
+      for (let i = 0; !releaseTranscript && i < 30; i++) await new Promise((resolve) => setImmediate(resolve));
+      assert.ok(releaseTranscript);
+      const request = sb.runtimeCalls.find((msg) => msg.type === 'TRANSCRIBE_AUDIO');
+      const cancelButton = sb.api.uiAiBody.querySelector('.uh-ai-cancel-btn');
+      assert.ok(cancelButton, '等待听力转写时必须呈现取消入口');
+      assert.strictEqual(sb.api.uiAiBody.querySelector('.uh-ai-run-btn').disabled, true);
+
+      if (action === 'cancel') {
+        cancelButton.click();
+        assert.ok(sb.api.uiAiBody.querySelector('.uh-ai-run-btn'));
+        assert.strictEqual(sb.api.uiAiBody.querySelector('.uh-ai-run-btn').disabled, false);
+      } else if (action === 'clear') {
+        const shadow = sb.doc.getElementById('unipus-helper-root')._shadow;
+        shadow.querySelector('.uh-reset-data-btn').click();
+        shadow.querySelector('#uh-clear-data-modal').close('confirm');
+      } else {
+        sb.win.location.hash = sb.win.location.hash.replace('u8g2/p_1', 'u8g3/p_1');
+        sb.win.dispatchEvent({ type: 'hashchange' });
+      }
+      assert.ok(sb.runtimeCalls.some((msg) => msg.type === 'AI_ABORT' && msg.reqId === request.reqId), action);
+      releaseTranscript({ ok: true, transcript: 'A late reply from the fictional audio service.' });
+      for (let i = 0; i < 5; i++) await new Promise((resolve) => setImmediate(resolve));
+      assert.strictEqual(sb.localStore.getItem('unipusHelperSttCacheV1'), null, action);
+      assert.strictEqual(sb.runtimeCalls.some((msg) => msg.type === 'AI_CHAT'), false, action);
+    } finally {
+      sb.cleanup();
+    }
+  }
+
+  let releaseModel;
+  const sb = mediaReviewSandbox((msg) => {
+    if (msg.type === 'AI_CHAT') return new Promise((resolve) => { releaseModel = resolve; });
+    return { ok: true };
+  });
+  try {
+    mountMediaReviewExercise(sb, []);
+    await sb.api.boot();
+    await sb.api.refreshAiConfigState(true);
+    sb.api.setWorkMode('ai');
+    let tick;
+    const originalSetInterval = sb.ctx.setInterval;
+    sb.ctx.setInterval = (callback, ms) => {
+      if (ms === 400) { tick = callback; return 1; }
+      return originalSetInterval(callback, ms);
+    };
+    const running = sb.api.runAiAssist('objective_choice', { autoAction: 'ref' });
+    for (let i = 0; !releaseModel && i < 30; i++) await new Promise((resolve) => setImmediate(resolve));
+    assert.ok(releaseModel && tick);
+    let scans = 0;
+    const query = sb.doc.querySelectorAll.bind(sb.doc);
+    sb.doc.querySelectorAll = (selector) => { scans++; return query(selector); };
+    for (let i = 0; i < 5; i++) tick();
+    sb.doc.querySelectorAll = query;
+    assert.strictEqual(scans, 0, '模型在途的计时刷新应只更新进度控件');
+    releaseModel({ ok: false, code: 'ABORTED' });
+    await running;
+  } finally {
+    sb.cleanup();
+  }
+});
+
+test('88.responsive_material_image_signature: 浏览器更换实际题图时拒绝复用旧核验', async () => {
+  const prefix = 'https://ucontent.unipus.cn/test-fixtures/';
+  const shot = 'data:image/jpeg;base64,QUJD';
+  const sb = mediaReviewSandbox((msg) => {
+    if (msg.type === 'CDP_SCREENSHOT') return { ok: true, dataUrl: shot };
+    return { ok: true };
+  });
+  try {
+    const chart = sb.h('img', {
+      src: prefix + 'fallback.png',
+      srcset: prefix + 'small.png 1x, ' + prefix + 'large.png 2x',
+      rect: { left: 415, top: 65, width: 260, height: 100 },
+    });
+    chart.currentSrc = prefix + 'small.png';
+    mountMediaReviewExercise(sb, [chart]);
+    await sb.api.boot();
+    await sb.api.refreshAiConfigState(true);
+    const original = sb.api.extractPageForAi('objective_choice');
+    const result = { ok: true, visionUsed: true, visionFallback: false };
+    await sb.api.enrichAiPayloadMedia('objective_choice', original);
+    sb.api.applyVisionVerificationResultToPayload(original, result);
+    assert.strictEqual(original.materialStatus.images, 'vision_verified');
+    assert.ok(original.mediaSig.includes('small.png'));
+    const cached = { mediaSig: original.mediaSig, materialStatus: original.materialStatus };
+
+    chart.currentSrc = prefix + 'large.png';
+    const changed = sb.api.extractPageForAi('objective_choice');
+    assert.ok(changed.mediaSig.includes('large.png'));
+    assert.notStrictEqual(sb.api.buildAiContentHash('objective_choice', changed), sb.api.buildAiContentHash('objective_choice', original));
+    assert.strictEqual(sb.api.resolveEffectiveMaterialState(changed, cached, result).materialStatus.images, 'missing');
+  } finally {
+    sb.cleanup();
+  }
+});
+
+test('89a.course_progress_fractional_threshold: 服务端和本机估算都保留达标线以下的小数', async () => {
+  const course = 'course-v1:Test+T1+2025';
+  const serverLeaf = 'u7g201';
+  const localLeaf = 'u7g202';
+  const sb = loadContentSandbox({
+    fastTimers: true,
+    hash: '#/' + course + '/courseware/u7/u7g190/' + serverLeaf + '/p_1',
+    fetch: async (url) => {
+      if (url.includes('/course/api/course/')) {
+        return new MockResponse({ units: [{
+          id: 'u7',
+          children: [{ id: 'u7g190', name: '阅读练习', children: [serverLeaf, localLeaf].map((id) => ({
+            id, name: '练习', role: 'group', tab_type: 'task', sequences: { default: [{ id: 'p_1' }] }
+          })) }]
+        }] });
+      }
+      if (url.includes('/course/api/v2/course_progress/')) {
+        return new MockResponse({ code: 0, rt: { leafs: {
+          [serverLeaf]: { state: { perm: 1, pass: 1 }, tab_type: 'task' },
+          [localLeaf]: { state: { perm: 1, pass: 1 }, tab_type: 'task' }
+        } } });
+      }
+      if (url.includes('/' + serverLeaf + '/progress/v2/')) {
+        return new MockResponse({ code: 0, data: {
+          record_grade: { scorePct: '0.896', ts: 1000 },
+          state: { state: 1, pass: 1, score_pct: 0, lastSubmit: 1001 }
+        } });
+      }
+      return new MockResponse({}, { status: 503 });
+    }
+  });
+  const { api, localStore, cleanup } = sb;
+  try {
+    localStore.setItem('open_id', 'oid_reading_fixture');
+    localStore.setItem('userId', 'stu_reading_fixture');
+    localStore.setItem(course + '-stu_reading_fixture-userstate.' + localLeaf, JSON.stringify({
+      __EXTEND_DATA__: { __SUMMARY__: { answerList: [{ isDone: true, recordDetail: { score: 89.6 } }] } }
+    }));
+    await api.boot();
+    const scan = await api.runCourseProgressScan();
+    assert.ok(scan);
+    assert.strictEqual(scan.items.find((it) => it.leaf === serverLeaf).score, 89.6);
+    assert.strictEqual(scan.items.find((it) => it.leaf === localLeaf).score, 89.6);
+    const pending = api.getPendingScannedItems(scan, 90);
+    assert.ok(pending.some((it) => it.leaf === serverLeaf));
+    assert.ok(pending.some((it) => it.leaf === localLeaf));
+    await api.syncCourseScanIncremental({ leaves: [serverLeaf], reason: 'periodic' });
+    assert.strictEqual(api.readCourseScanCache(course).items.find((it) => it.leaf === serverLeaf).score, 89.6);
+  } finally {
+    cleanup();
+  }
+});
+
+test('89b.course_leaf_jump_long_material: 重挂载旧题、标题更新和共用材料均不能提前完成跳节', async () => {
+  const course = 'course-v1:Test+T1+2025';
+  const prefix = '#/' + course + '/courseware/u6/u6g114/';
+  const sb = loadContentSandbox({ fastTimers: true, fastTimerCapMs: 2, hash: prefix + 'u6g233/p_1' });
+  const { api, doc, h, win, cleanup } = sb;
+  try {
+    const common = h('p', { text: 'Read the common story. '.repeat(21) });
+    const prompt = h('div', { class: 'individual-presentation--_text', text: 'Origin speaking question.' });
+    const hidden = h('div', { text: 'Hidden previous view.', hidden: true });
+    const main = h('main', { id: 'main-top' }, [
+      common, h('div', { class: 'individual-presentation' }, [prompt]), hidden
+    ]);
+    // 沙箱默认把 innerText 当作 textContent，这里只模拟真实浏览器可见文字。
+    Object.defineProperty(main, 'innerText', { get: () => common.textContent + prompt.textContent });
+    doc.body.appendChild(main);
+    await api.boot();
+    assert.strictEqual(api.detectPageProfile().pageKind, 'speaking_open');
+
+    const beforeText = main.innerText.slice(0, 320);
+    assert.ok(api.jumpToCourseLeaf({ course, leaf: 'u6g234', title: '新练习', path: 'u6/u6g114/u6g234', entryPage: 'p_1' }));
+    assert.strictEqual(win.location.hash, prefix + 'u6g234/p_1');
+    assert.strictEqual(api.detectPageProfile().pageKind, 'loading');
+    hidden.textContent = 'Hidden destination view.';
+    assert.strictEqual(api.detectPageProfile().pageKind, 'loading');
+
+    const remountedPrompt = h('div', { class: 'individual-presentation--_text', text: prompt.textContent });
+    const remountedCommon = h('p', { text: common.textContent });
+    const status = h('div');
+    const remountedMain = h('main', { id: 'main-top' }, [
+      remountedCommon, h('div', { class: 'individual-presentation' }, [remountedPrompt]), status
+    ]);
+    Object.defineProperty(remountedMain, 'innerText', {
+      get: () => remountedCommon.textContent + remountedPrompt.textContent + status.textContent
+    });
+    main.remove();
+    doc.body.appendChild(remountedMain);
+    assert.strictEqual(api.detectPageProfile().pageKind, 'loading', '题区重挂载但题干相同，继续等待');
+
+    status.textContent = '已加载新小节标题';
+    assert.notStrictEqual(remountedMain.innerText, main.innerText);
+    assert.strictEqual(api.detectPageProfile().pageKind, 'loading', '标题或状态先更新不代表新题面已渲染');
+    assert.strictEqual(await api.runAiAssist('speaking_open', { autoAction: 'ref' }), null);
+
+    remountedPrompt.textContent = 'New speaking question.';
+    assert.strictEqual(remountedMain.innerText.slice(0, 320), beforeText);
+    assert.strictEqual(api.detectPageProfile().pageKind, 'speaking_open');
+    assert.strictEqual(api.extractPageForAi('speaking_open').question, 'New speaking question.');
+  } finally {
+    cleanup();
+  }
+});
+
+
+test('91.stt_cache_revalidates_legacy_records: 旧缓存失效且更换转写连接后重新转写', async () => {
+  let calls = 0;
+  let stamp = 'v1';
+  let scope = 'first-provider';
+  const sb = mediaReviewSandbox(null, { onRuntimeMessage: (msg) => {
+    if (msg.type === 'GET_AI_CONFIG') return {
+      ok: true, configured: true, hostGranted: true, model: 'fixture-vision', configStamp: stamp,
+      sttEnabled: true, sttConfigured: true, sttHostGranted: true, sttModel: scope, sttCacheSig: scope
+    };
+    if (msg.type === 'TRANSCRIBE_AUDIO') return { ok: true, transcript: 'Validated transcript number ' + (++calls) + ' about a train.' };
+    return { ok: true, ack: true, guide: true };
+  } });
+  try {
+    const url = 'https://ucontent.unipus.cn/test-fixtures/listening.mp3';
+    sb.localStore.setItem('unipusHelperSttCacheV1', JSON.stringify([[url, {
+      transcript: '<html>Old maintenance response.</html>',
+    }]]));
+    mountMediaReviewExercise(sb, [sb.h('audio', { src: url })]);
+    await sb.api.boot();
+    await sb.api.refreshAiConfigState(true);
+    const assertTranscript = async (number) => {
+      const payload = sb.api.extractPageForAi('objective_choice');
+      await sb.api.enrichAiPayloadMedia('objective_choice', payload);
+      assert.strictEqual(payload.audioTranscript, 'Validated transcript number ' + number + ' about a train.');
+      assert.strictEqual(payload.materialStatus.listening, 'transcribed');
+    };
+    await assertTranscript(1);
+    stamp = 'v2';
+    await sb.api.refreshAiConfigState(true);
+    await assertTranscript(1);
+    scope = 'second-provider';
+    await sb.api.refreshAiConfigState(true);
+    await assertTranscript(2);
+    await assertTranscript(2);
+    assert.strictEqual(calls, 2);
+  } finally {
+    sb.cleanup();
+  }
+});
+
 /* ==================== 运行器 ==================== */
+
+test('90.stt_transport_validation_and_config_abort: 校验转写传输双端、限制媒体流并按配置取消', async () => {
+  const mainBase = 'https://api.example.test';
+  const sttBase = 'https://stt.example.test';
+  const audioUrl = 'https://ucontent.unipus.cn/test-fixtures/audio.mp3';
+  const config = {
+    baseUrl: mainBase + '/v1', apiKey: 'sk-test-only', model: 'fixture-model',
+    sttEnabled: true, sttMode: 'custom', sttBaseUrl: sttBase + '/v1', sttApiKey: 'sk-fixture-stt', sttModel: 'fixture-whisper',
+  };
+  let download;
+  let uploadReply;
+  const calls = [];
+  const bg = loadBackgroundSandbox({
+    grantedOrigins: [mainBase + '/*', sttBase + '/*'],
+    fetch: async (url, opts) => {
+      calls.push({ url, opts });
+      if (url === audioUrl) return download;
+      return uploadReply;
+    },
+  });
+  await bg.exportsObj.saveAiConfig(config, false);
+  const makeDownload = (mime, chunks, hooks) => ({
+    ok: true,
+    status: 200,
+    headers: { get: (name) => name === 'content-type' ? mime : null },
+    body: mockMediaStream(chunks, hooks),
+  });
+  const makeReply = (mime, text) => ({
+    ok: true,
+    status: 200,
+    headers: { get: (name) => name === 'content-type' ? mime : null },
+    text: async () => text,
+  });
+  const stt = () => bg.exportsObj.handleTranscribeAudio({ reqId: 'media-fixture', audioUrl }, {}, 17);
+
+  let reads = 0;
+  download = makeDownload('text/html', [Buffer.from('<html>Service unavailable</html>')], { onRead: () => reads++ });
+  let res = await stt();
+  assert.strictEqual(res.code, 'INVALID_AUDIO');
+  assert.strictEqual(reads, 0, '非音频 MIME 在读取正文之前拒绝');
+  assert.strictEqual(calls.length, 1, '非音频响应不传给转写服务');
+
+  calls.length = 0;
+  download = makeDownload('audio/mpeg', [Buffer.from('<!doctype html>Not an audio file')]);
+  res = await stt();
+  assert.strictEqual(res.code, 'INVALID_AUDIO', '音频 MIME 仍须符合实际容器签名');
+  assert.strictEqual(calls.length, 1);
+
+  calls.length = 0;
+  download = { ok: false, status: 0, type: 'opaqueredirect' };
+  res = await stt();
+  assert.strictEqual(res.code, 'AUDIO_REDIRECT');
+  assert.strictEqual(calls.length, 1);
+  assert.strictEqual(calls[0].opts.redirect, 'manual', '跟随重定向前停在原地址');
+
+  calls.length = 0;
+  reads = 0;
+  let canceled = 0;
+  const sizeLimit = 25 * 1024 * 1024;
+  download = makeDownload('application/octet-stream', [
+    Buffer.from('ID3'),
+    new Uint8Array(sizeLimit - 3),
+    new Uint8Array([0]),
+    Buffer.from('must not be consumed'),
+  ], { onRead: () => reads++, onCancel: () => canceled++ });
+  res = await stt();
+  assert.strictEqual(res.code, 'AUDIO_TOO_LARGE', '无 Content-Length 时流式执行大小限制');
+  assert.strictEqual(reads, 3);
+  assert.strictEqual(canceled, 1);
+  assert.strictEqual(calls.length, 1);
+
+  const fixtures = [
+    ['application/json', '{"error":"processing"}', 'INVALID_STT_RESPONSE'],
+    ['application/json', '{"result":"unrecognized structure"}', 'INVALID_STT_RESPONSE'],
+    ['application/json', '{"text":"   "}', 'EMPTY_TRANSCRIPT'],
+    ['text/html', '<html>Service unavailable</html>', 'INVALID_STT_RESPONSE'],
+    ['text/plain', '<!doctype html>Service unavailable', 'INVALID_STT_RESPONSE'],
+    ['text/plain', 'The guide says to wait here.', null],
+  ];
+  for (const [mime, body, expectedCode] of fixtures) {
+    download = makeDownload('application/octet-stream', [Buffer.from('ID3 fixture bytes')]);
+    uploadReply = makeReply(mime, body);
+    res = await stt();
+    if (expectedCode) assert.strictEqual(res.code, expectedCode);
+    else assert.strictEqual(res.transcript, body, '已声明的有效纯文本转写可用');
+  }
+  uploadReply = makeReply('application/json', '{"text":""}');
+  res = await bg.exportsObj.handleAiSttTest({}, {});
+  assert.strictEqual(res.ok, true, '明确的空 transcript 只在静音探针中正常');
+  assert.strictEqual(res.text, '');
+  uploadReply = makeReply('application/json', '{}');
+  res = await bg.exportsObj.handleAiSttTest({}, {});
+  assert.strictEqual(res.code, 'INVALID_STT_RESPONSE', '静音探针同样须识别协议结构');
+  res = await bg.exportsObj.handleTranscribeAudio({ audioBase64: 'AQID' }, {}, 17);
+  assert.strictEqual(res.code, 'INVALID_AUDIO', '直接音频字节也要校验签名');
+
+  const ongoing = new Map();
+  const pendingBg = loadBackgroundSandbox({
+    grantedOrigins: [mainBase + '/*', sttBase + '/*'],
+    fetch: (url, opts) => new Promise((resolve, reject) => {
+      ongoing.set(url, { signal: opts.signal, resolve });
+      opts.signal.addEventListener('abort', () => {
+        reject(Object.assign(new Error('aborted'), { name: 'AbortError' }));
+      }, { once: true });
+    }),
+  });
+  const saved = await pendingBg.exportsObj.saveAiConfig(config, false);
+  const chatPromise = pendingBg.exportsObj.handleAiChat({
+    configStamp: String(saved.revision), reqId: 'chat-fixture', taskType: 'free_chat',
+    payload: { question: 'How are you?' },
+  }, { tab: { id: 17 } });
+  const sttPromise = pendingBg.exportsObj.handleTranscribeAudio({
+    configStamp: String(saved.revision), reqId: 'stt-fixture',
+    audioBase64: Buffer.from('ID3 fixture bytes').toString('base64'),
+  }, {}, 17);
+  for (let i = 0; ongoing.size < 2 && i < 200; i++) await new Promise((resolve) => setImmediate(resolve));
+  try {
+    const mainRequest = ongoing.get(mainBase + '/v1/chat/completions');
+    const sttRequest = ongoing.get(sttBase + '/v1/audio/transcriptions');
+    assert.ok(mainRequest && sttRequest, '在同一标签页模拟两个在途请求');
+    await pendingBg.exportsObj.saveAiConfig({ personaMode: 'off' }, false);
+    assert.strictEqual(sttRequest.signal.aborted, false, '人设变更不应中止独立转写');
+    const disabled = await pendingBg.exportsObj.saveAiConfig({ sttEnabled: false }, false);
+    assert.strictEqual(disabled.sttEnabled, false);
+    assert.strictEqual(sttRequest.signal.aborted, true, '关闭转写时停止在途网络请求');
+    assert.strictEqual(mainRequest.signal.aborted, false, '仅改变 STT 不应影响主对话');
+    assert.strictEqual((await sttPromise).code, 'CONFIG_CHANGED');
+    mainRequest.resolve(new MockResponse({ choices: [{ message: { content: 'ok' } }] }));
+    assert.strictEqual((await chatPromise).ok, true);
+  } finally {
+    for (const item of ongoing.values()) item.resolve(new MockResponse({ choices: [{ message: { content: 'ok' } }] }));
+    await Promise.allSettled([chatPromise, sttPromise]);
+  }
+});
+
+function makeVoiceSampleWav(seconds) {
+  const sampleRate = 16000;
+  const dataSize = seconds * sampleRate * 2;
+  const wav = Buffer.alloc(44 + dataSize);
+  wav.write('RIFF', 0);
+  wav.writeUInt32LE(wav.length - 8, 4);
+  wav.write('WAVEfmt ', 8);
+  wav.writeUInt32LE(16, 16);
+  wav.writeUInt16LE(1, 20);
+  wav.writeUInt16LE(1, 22);
+  wav.writeUInt32LE(sampleRate, 24);
+  wav.writeUInt32LE(sampleRate * 2, 28);
+  wav.writeUInt16LE(2, 32);
+  wav.writeUInt16LE(16, 34);
+  wav.write('data', 36);
+  wav.writeUInt32LE(dataSize, 40);
+  return wav;
+}
+
+test('92.voice_clone_practice: 融合进 AI 配置页折叠区、授权创建、审核状态、试听下载与删除', async () => {
+  const html = readSource('ai-settings.html');
+  assert.match(html, /id="voice-clone-details"/, '声音克隆应直接融进 AI 配置页折叠区');
+  assert.ok(!/id="btn-voice-clone"/.test(html), '不应再保留跳转独立页面的旧按钮');
+  assert.strictEqual(fs.existsSync(path.join(ROOT_DIR, 'voice-clone.html')), false, '独立的 voice-clone.html 应已移除');
+  assert.match(html, /<script src="voice-clone\.js"><\/script>/);
+  const manifest = JSON.parse(readSource('manifest.json'));
+  assert.ok(!manifest.web_accessible_resources.some((entry) => entry.resources.some((name) => name.startsWith('voice-clone.'))));
+  const { WHITELIST_FILES } = require(path.join(ROOT_DIR, 'scripts', 'pack.js'));
+  assert.ok(!WHITELIST_FILES.includes('voice-clone.html') && WHITELIST_FILES.includes('voice-clone.js'));
+  const { doc, h, createStorage } = createMockDom();
+  doc.body.appendChild(h('details', { id: 'voice-clone-details' }));
+  for (const [, tag, id] of html.matchAll(/<(\w+)[^<>]*\sid="(clone-[\w-]+)"/g)) doc.body.appendChild(h(tag, { id }));
+  const node = (name) => doc.getElementById('clone-' + name);
+  const click = async (name) => { node(name).click(); await delay(0); };
+  const storage = createStorage();
+  const requests = [];
+  const origins = [];
+  const sounds = [];
+  const revokedUrls = [];
+  let allowPermission = false;
+  let allowDelete = false;
+  let completeSpeech = true;
+  const model = 'qwen-audio-3.1-tts-flash';
+  const id = model + '-readaloud-001';
+  const sample = makeVoiceSampleWav(1);
+  const sampleBase64 = sample.toString('base64');
+  node('file').files = [];
+  node('result').hidden = true;
+  node('audio').pause = () => {};
+  node('audio').load = () => {};
+
+  vm.runInNewContext(readSource('voice-clone.js'), {
+    document: doc,
+    window: { confirm: () => allowDelete },
+    localStorage: storage,
+    chrome: { permissions: { request: async (payload) => { origins.push(...payload.origins); return allowPermission; } } },
+    FileReader: class {
+      readAsDataURL() { this.result = 'data:application/octet-stream;base64,' + sampleBase64; this.onload(); }
+    },
+    fetch: async (url, options) => {
+      const payload = JSON.parse(options.body);
+      requests.push({ url, options, payload });
+      switch (payload.input.action) {
+        case 'create_voice': return new MockResponse({ output: { voice_id: id } });
+        case 'query_voice': return new MockResponse({ output: { status: 'DEPLOYING' } });
+        case 'list_voice': return new MockResponse({ output: { voice_list: [{ voice_id: id, target_model: model, status: 'OK' }] } });
+        case 'delete_voice': return new MockResponse({ output: {} });
+        default: {
+          const events = [
+            'event:result\r\ndata:{"output":{"audio":{"data":"AQI="}}}',
+            'event:result\r\ndata:{"output":{"audio":{"data":"AwQ="}}}'
+          ];
+          if (completeSpeech) events.push('event:result\r\ndata:{"output":{"finish_reason":"stop"}}');
+          return Object.assign(new MockResponse(events.join('\r\n\r\n')), {
+            headers: new Map([['content-type', 'text/event-stream; charset=utf-8']])
+          });
+        }
+      }
+    },
+    URL: {
+      createObjectURL: (blob) => 'blob:voice-clone-' + sounds.push(blob),
+      revokeObjectURL: (url) => revokedUrls.push(url)
+    },
+    atob, Blob, AbortController, setTimeout, clearTimeout
+  }, { filename: 'voice-clone.js' });
+
+  node('region').value = 'cn-beijing';
+  node('workspace').value = 'llm-practice';
+  node('key').value = 'sk-fixture';
+  const dropEvent = (files) => ({
+    type: 'drop',
+    dataTransfer: { types: ['Files'], files },
+    preventDefault() { this.defaultPrevented = true; }
+  });
+  const badDrop = dropEvent([{ name: 'notes.txt', size: 10 }]);
+  node('drop').dispatchEvent(badDrop);
+  assert.ok(badDrop.defaultPrevented, '拖入文件时阻止浏览器直接打开');
+  assert.strictEqual(node('file').files.length, 0, '非录音格式不得放入文件框');
+  assert.match(node('create-status').textContent, /WAV、MP3 或 M4A/);
+  node('drop').dispatchEvent(dropEvent([{ name: 'recording.WAV', size: sample.length }]));
+  assert.strictEqual(node('file').files[0].name, 'recording.WAV', '拖入录音等同于点击选择');
+  assert.strictEqual(node('create-status').textContent, '', '有效拖入后清除旧提示');
+  assert.ok(node('create').disabled);
+  await click('create');
+  assert.strictEqual(origins.length, 0);
+  node('authorized').checked = true;
+  node('authorized').dispatchEvent({ type: 'change' });
+  await click('create');
+  assert.strictEqual(requests.length, 0, '拒绝域名授权时不上传样本');
+  assert.match(node('create-status').textContent, /授权/);
+
+  allowPermission = true;
+  await click('create');
+  const origin = 'https://llm-practice.cn-beijing.maas.aliyuncs.com';
+  assert.ok(origins.every((value) => value === origin + '/*'));
+  assert.strictEqual(requests[0].url, origin + '/api/v1/services/audio/tts/customization');
+  assert.strictEqual(requests[0].options.headers.Authorization, 'Bearer sk-fixture');
+  assert.strictEqual(requests[0].options.redirect, 'error');
+  assert.deepStrictEqual(requests[0].payload, {
+    model: 'voice-enrollment',
+    input: { action: 'create_voice', target_model: model, prefix: 'readaloud', audio: 'data:audio/wav;base64,' + sampleBase64 }
+  });
+  assert.strictEqual(storage.getItem('voiceCloneWorkspace'), '{"regionId":"cn-beijing","workspaceId":"llm-practice"}');
+  assert.ok(!node('authorized').checked && node('create').disabled);
+  assert.match(node('create-status').textContent, /审核状态/);
+  assert.strictEqual(node('voice').value, id);
+  node('text').value = 'Practice a little every day.';
+  node('text').dispatchEvent({ type: 'input' });
+  assert.ok(node('synthesize').disabled, '审核中的音色不能合成');
+
+  await click('refresh');
+  assert.ok(!node('synthesize').disabled);
+  await click('synthesize');
+  const speech = requests.at(-1);
+  assert.strictEqual(speech.url, origin + '/api/v1/services/audio/tts/SpeechSynthesizer');
+  assert.strictEqual(speech.options.headers['X-DashScope-SSE'], 'enable');
+  assert.deepStrictEqual(speech.payload, {
+    model, input: { text: 'Practice a little every day.', voice: id, format: 'mp3', enable_aigc_tag: true }
+  });
+  assert.strictEqual(sounds[0].type, 'audio/mpeg');
+  assert.deepStrictEqual([...new Uint8Array(await sounds[0].arrayBuffer())], [1, 2, 3, 4]);
+  assert.strictEqual(node('audio').src, node('download').href);
+  assert.ok(!node('result').hidden);
+
+  completeSpeech = false;
+  await click('synthesize');
+  assert.ok(node('result').hidden && sounds.length === 1);
+  assert.deepStrictEqual(revokedUrls, ['blob:voice-clone-1']);
+  assert.match(node('status').textContent, /未返回完整音频/);
+
+  await click('delete');
+  assert.strictEqual(node('confirm-modal').open, true, '点击删除应打开原生确认弹窗');
+  node('confirm-modal').returnValue = 'cancel';
+  node('confirm-modal').open = false;
+  node('confirm-modal').dispatchEvent({ type: 'close' });
+  await delay(0);
+  assert.strictEqual(requests.at(-1).payload.input.voice, id, '取消确认时不删除云端音色');
+  await click('delete');
+  assert.strictEqual(node('confirm-modal').open, true);
+  node('confirm-modal').returnValue = 'confirm';
+  node('confirm-modal').open = false;
+  node('confirm-modal').dispatchEvent({ type: 'close' });
+  await delay(10);
+  assert.deepStrictEqual(requests.at(-1).payload.input, { action: 'delete_voice', voice_id: id });
+  assert.strictEqual(node('voice').value, '');
+});
+
+test('93.voice_clone_synthapi_integration: 后台持久化托管、统一TTS路由、免录音多音色切换与防漂移锁定', async () => {
+  const model = 'qwen-audio-3.1-tts-flash';
+  const voice1 = model + '-readaloud-alpha';
+  const voice2 = model + '-readaloud-beta';
+  const voiceDeploying = model + '-readaloud-pending';
+  const origin = 'https://llm-sync.cn-beijing.maas.aliyuncs.com';
+  const fetchCalls = [];
+
+  const bg = loadBackgroundSandbox({
+    grantedOrigins: [origin + '/*'],
+    fetch: async (url, options) => {
+      const body = JSON.parse(options.body);
+      fetchCalls.push({ url, options, body });
+      if (url.endsWith('/SpeechSynthesizer')) {
+        const events = [
+          'event:result\r\ndata:{"output":{"audio":{"data":"AQID"}}}',
+          'event:result\r\ndata:{"output":{"audio":{"data":"BAUG"}}}',
+          'event:result\r\ndata:{"output":{"finish_reason":"stop"}}'
+        ];
+        return Object.assign(new MockResponse(events.join('\r\n\r\n')), {
+          headers: new Map([['content-type', 'text/event-stream; charset=utf-8']])
+        });
+      }
+      if (body.input.action === 'list_voice') {
+        return new MockResponse({
+          output: {
+            voice_list: [
+              { voice_id: voice1, target_model: model, status: 'OK' },
+              { voice_id: voice2, target_model: model, status: 'OK' },
+              { voice_id: voiceDeploying, target_model: model, status: 'DEPLOYING' }
+            ]
+          }
+        });
+      }
+      return new MockResponse({ output: {} });
+    }
+  });
+
+  const dispatchBg = (msg, sender) => new Promise((resolve) => bg.listeners.onMessage(msg, sender, resolve));
+  const extSender = { id: 'ext-test-id', url: 'chrome-extension://ext-test-id/voice-clone.html', origin: 'chrome-extension://ext-test-id' };
+  const webSender = { id: 'ext-test-id', tab: { id: 42, url: 'https://ucontent.unipus.cn/_utalk2_default/pc.html#/course' }, url: 'https://ucontent.unipus.cn/_utalk2_default/pc.html#/course', frameId: 0 };
+
+  // 1) 网页端禁止写入克隆配置或调用代理
+  const deniedSet = await dispatchBg({ type: 'SET_VOICE_CLONE_CONFIG', config: { regionId: 'cn-beijing', workspaceId: 'llm-sync', apiKey: 'sk-hack' } }, webSender);
+  assert.strictEqual(deniedSet.ok, false);
+  const deniedApi = await dispatchBg({ type: 'VOICE_CLONE_API', action: 'list_voice' }, webSender);
+  assert.strictEqual(deniedApi.ok, false);
+
+  // 2) 扩展页保存并同步多个音色并显式设为免录音音色；公开视图绝不暴露明文 API Key
+  const saved = await dispatchBg({
+    type: 'SET_VOICE_CLONE_CONFIG',
+    config: {
+      regionId: 'cn-beijing',
+      workspaceId: 'llm-sync',
+      apiKey: 'sk-secret-clone-9999',
+      activeVoiceId: voice1,
+      voices: [
+        { id: voice1, status: 'OK', name: '我的英音<b>' },
+        { id: voice2, status: 'OK' },
+        { id: voiceDeploying, status: 'DEPLOYING' }
+      ]
+    }
+  }, extSender);
+  assert.strictEqual(saved.ok, true);
+  assert.strictEqual(saved.configured, true);
+  assert.strictEqual(saved.hostGranted, true);
+  assert.strictEqual(saved.readyVoices.length, 2);
+  assert.strictEqual(saved.activeVoiceId, voice1);
+  assert.strictEqual('apiKey' in saved, false, '公开配置不得包含明文 apiKey');
+  assert.ok(saved.keyMask && !saved.keyMask.includes('secret-clone'));
+
+  const pubForWeb = await dispatchBg({ type: 'GET_VOICE_CLONE_CONFIG' }, webSender);
+  assert.strictEqual(pubForWeb.ok, true);
+  assert.strictEqual('apiKey' in pubForWeb, false, '发给网页的配置不得包含明文 apiKey');
+  assert.deepStrictEqual(Array.from(pubForWeb.readyVoices, (v) => v.id), [voice1, voice2]);
+  assert.strictEqual(pubForWeb.activeVoiceId, voice1);
+
+  // 3) 后台 TTS 路由：仅对已显式启用的克隆音色放行百炼 SpeechSynthesizer，返回合并后的 MP3 Base64
+  const ttsRes = await dispatchBg({
+    type: 'TTS',
+    reqId: 'req-clone-1',
+    text: 'Hello cloned world.',
+    voice: voice1,
+    rate: '+0%',
+    pitch: '+0Hz'
+  }, webSender);
+  assert.strictEqual(ttsRes.ok, true);
+  assert.strictEqual(ttsRes.provider, 'bailian_clone');
+  assert.deepStrictEqual([...Buffer.from(ttsRes.b64, 'base64')], [1, 2, 3, 4, 5, 6]);
+  assert.strictEqual(fetchCalls.at(-1).url, origin + '/api/v1/services/audio/tts/SpeechSynthesizer');
+  assert.strictEqual(fetchCalls.at(-1).options.headers.Authorization, 'Bearer sk-secret-clone-9999');
+
+  // 4) voice-clone.js 带 chrome.runtime 同步与免重输密钥复用
+  const html = readSource('ai-settings.html');
+  const { doc, h, createStorage } = createMockDom();
+  for (const [, tag, id] of html.matchAll(/<(\w+)[^<>]*\sid="(clone-[\w-]+)"/g)) doc.body.appendChild(h(tag, { id }));
+  const node = (name) => doc.getElementById('clone-' + name);
+  node('file').files = [];
+  node('result').hidden = true;
+  node('audio').pause = () => {};
+  node('audio').load = () => {};
+  node('remember').checked = true;
+  const pageSounds = [];
+
+  vm.runInNewContext(readSource('voice-clone.js'), {
+    document: doc,
+    window: { confirm: () => true },
+    localStorage: createStorage(),
+    chrome: {
+      permissions: { request: async () => true },
+      runtime: {
+        sendMessage: (payload, cb) => dispatchBg(payload, extSender).then((r) => { if (cb) cb(r); return r; })
+      }
+    },
+    FileReader: class { readAsDataURL() { this.result = 'data:audio/wav;base64,UklGRg=='; this.onload(); } },
+    fetch: async () => { throw new Error('留空复用后台密钥时不应由前端直连 fetch'); },
+    URL: { createObjectURL: (blob) => 'blob:reuse-' + pageSounds.push(blob), revokeObjectURL: () => {} },
+    atob, Blob, AbortController, setTimeout, clearTimeout
+  }, { filename: 'voice-clone.js' });
+  await delay(20);
+  assert.strictEqual(node('workspace').value, 'llm-sync', '打开克隆页应自动回填已同步业务空间');
+  assert.strictEqual(node('voice').value, voice1, '应自动加载已同步的克隆音色列表');
+  const cloneOptText = (vid) => {
+    const found = Array.from(node('voice').children || []).find((opt) => opt && opt.value === vid);
+    return found ? found.textContent : '';
+  };
+  assert.strictEqual(cloneOptText(voice1), '我的英音b（Qwen 3.1 Flash） · 可用', 'Qwen 3.1 Flash 取名后在设置页列表也必须附带模型名');
+  assert.strictEqual(cloneOptText(voice2), 'beta（Qwen 3.1 Flash） · 可用', '未自定义名称的 Qwen 3.1 Flash 音色也应附带模型名');
+  assert.strictEqual(cloneOptText(voiceDeploying), 'pending（Qwen 3.1 Flash） · 审核中');
+  assert.strictEqual(node('key').value, '', '密码框留空即可复用后台已保存密钥');
+  assert.strictEqual(node('toggle-key').disabled, true, '已保存密钥掩码态下按钮应禁用并标明已掩码');
+  assert.strictEqual(node('toggle-key').textContent, '已掩码');
+  node('key').type = 'password';
+  node('key').value = 'sk-typing-preview';
+  node('key').dispatchEvent({ type: 'input' });
+  assert.strictEqual(node('toggle-key').disabled, false, '输入新密钥后显示按钮应可点击');
+  assert.strictEqual(node('toggle-key').textContent, '显示');
+  node('toggle-key').click();
+  assert.strictEqual(node('key').type, 'text');
+  assert.strictEqual(node('toggle-key').textContent, '隐藏');
+  node('key').value = '';
+  node('key').dispatchEvent({ type: 'input' });
+  assert.strictEqual(node('key').type, 'password', '删空输入框后应自动复位密码态并恢复已掩码');
+  assert.strictEqual(node('toggle-key').disabled, true);
+  assert.strictEqual(node('toggle-key').textContent, '已掩码');
+  // 重新拉回后台音色列表（上面测试 input 触发了 resetConnection）
+  await delay(0);
+  node('voice').appendChild(h('option', { value: voice1 }, [voice1]));
+  node('voice').value = voice1;
+  node('refresh').click();
+  await delay(20);
+  node('text').value = 'Reuse saved key test.';
+  node('text').dispatchEvent({ type: 'input' });
+  node('synthesize').click();
+  await delay(30);
+  assert.strictEqual(pageSounds.length, 1, '留空密钥应通过后台 VOICE_CLONE_API 合成成功');
+  assert.strictEqual(node('result').hidden, false);
+
+  // 5) 前端免录音侧栏融合：同时保留全部 47 个免费 Edge 音色与多个克隆音色，并锁定防漂移/低分重测
+  const fe = loadContentSandbox({
+    onRuntimeMessage: async (msg) => {
+      if (msg.type === 'GET_VOICE_CLONE_CONFIG' || msg.type === 'TTS' || msg.type === 'CLEAR_VOICE_CLONE_ACTIVE') {
+        return dispatchBg(msg, webSender);
+      }
+      if (msg.type === 'GET_ONBOARD_STATE') return { ok: true, ack: true, guide: true };
+      if (msg.type === 'GET_AI_CONFIG') return { ok: true, configured: true, hostGranted: true, model: 'gpt-4o-mini' };
+      return { ok: true };
+    }
+  });
+  await fe.api.boot();
+  await fe.api.refreshVoiceCloneState(true);
+
+  const allOptions = [];
+  const collectOpts = (el) => {
+    if (!el) return;
+    if (String(el.tagName || '').toUpperCase() === 'OPTION') allOptions.push(el.value);
+    for (const c of (el.children || [])) collectOpts(c);
+  };
+  collectOpts(fe.api.uiVoice);
+  assert.ok(allOptions.includes(voice1) && allOptions.includes(voice2), '侧栏音色下拉框应包含全部可用克隆音色');
+  assert.ok(!allOptions.includes(voiceDeploying), '审核中的克隆音色不得出现在免录音可用列表');
+  assert.strictEqual(allOptions.length, fe.api.VOICES.length + 2, '原有 47 个免费 Edge 音色应全部保留');
+  assert.ok(allOptions.includes('en-GB-SoniaNeural') && allOptions.includes('en-US-AriaNeural'));
+  const labelOf = (vid) => { let found = ''; const walk = (el) => { if (!el) return; if (String(el.tagName || '').toUpperCase() === 'OPTION' && el.value === vid) found = el.textContent; for (const c of (el.children || [])) walk(c); }; walk(fe.api.uiVoice); return found; };
+  assert.strictEqual(labelOf(voice1), '克隆 · 我的英音b（Qwen 3.1 Flash）', '已启用音色在侧栏显示自定义名称、附带模型名且剔除尖括号');
+  assert.strictEqual(labelOf(voice2), '克隆 · beta（Qwen 3.1 Flash）（需在克隆页启用）', '未启用的克隆音色附带模型名并标明需在克隆页启用');
+
+  // 已启用的克隆音色：自然漂移锁定、低分重测锁定且 bypassCache=true、语速音调禁用
+  fe.localStore.setItem('unipusHelperDrift', '1');
+  assert.strictEqual(fe.api.voiceGet(), voice1);
+  assert.strictEqual(fe.api.uiRate.disabled, true);
+  assert.strictEqual(fe.api.uiPitch.disabled, true);
+  assert.strictEqual(fe.api.uiVoiceCloneHint.style.display, 'block');
+
+  const runProf = fe.api.getRunVoiceProfile(true);
+  assert.strictEqual(runProf.voice, voice1, '开启自然漂移时克隆音色绝不漂移成 Edge 音色');
+  assert.strictEqual(runProf.drifted, false);
+  const retryProf = fe.api.pickRetryVoiceProfile(runProf);
+  assert.strictEqual(retryProf.voice, voice1, '低分重测时克隆音色绝不偷换成 Edge 音色');
+  assert.strictEqual(retryProf.bypassCache, true);
+
+  fe.api.syncAiBaseInfo({ pageKind: 'speaking_open' });
+  assert.ok(fe.api.uiAiBaseInfo.textContent.includes('百炼克隆'), '自由口语选克隆音色时应显示百炼克隆引擎');
+
+  // 侧栏可随时切回免费 Edge 音色（自动停用后台付费克隆态），语速/音调与 Edge TTS 展示立刻恢复
+  fe.api.uiVoice.value = 'en-GB-SoniaNeural';
+  fe.api.uiVoice.dispatchEvent({ type: 'change' });
+  await delay(10);
+  assert.strictEqual(fe.api.voiceGet(), 'en-GB-SoniaNeural');
+  assert.strictEqual(fe.api.uiRate.disabled, false);
+  assert.strictEqual(fe.api.uiPitch.disabled, false);
+  assert.strictEqual(fe.api.uiVoiceCloneHint.style.display, 'none');
+  fe.api.syncAiBaseInfo({ pageKind: 'speaking_open' });
+  assert.ok(fe.api.uiAiBaseInfo.textContent.includes('Edge TTS'));
+
+  // 6) 多模型与待实测门禁：CosyVoice 未试听前不得进入免录音列表也不得直接 TTS，克隆页试听成功后解锁并按官方 input 格式请求
+  const cosyVoice = 'cosyvoice-v3-flash-readaloud-cosy1';
+  const savedCosy = await dispatchBg({
+    type: 'SET_VOICE_CLONE_CONFIG',
+    config: {
+      regionId: 'cn-beijing',
+      workspaceId: 'llm-sync',
+      voices: [
+        { id: voice1, status: 'OK', name: '我的英音' },
+        { id: cosyVoice, status: 'OK', name: '测试Cosy', verified: false }
+      ]
+    }
+  }, extSender);
+  assert.strictEqual(savedCosy.ok, true);
+  assert.ok(!savedCosy.readyVoices.some((v) => v.id === cosyVoice), '未试听的待实测模型不得进入 readyVoices');
+  const blockedCosyActivate = await dispatchBg({
+    type: 'SET_VOICE_CLONE_CONFIG',
+    config: { activeVoiceId: cosyVoice }
+  }, extSender);
+  assert.strictEqual(blockedCosyActivate.ok, false, '未试听模型禁止设为免录音音色');
+
+  // 克隆页加载该未实测 CosyVoice 音色并试听成功 -> 校验官方 input 请求格式并自动解锁，随后点击设为免录音音色
+  const doc2 = createMockDom();
+  for (const [, tag, id] of html.matchAll(/<(\w+)[^<>]*\sid="(clone-[\w-]+)"/g)) doc2.doc.body.appendChild(doc2.h(tag, { id }));
+  const node2 = (name) => doc2.doc.getElementById('clone-' + name);
+  node2('file').files = [];
+  node2('result').hidden = true;
+  node2('audio').pause = () => {};
+  node2('audio').load = () => {};
+  node2('remember').checked = true;
+  const cosySounds = [];
+  vm.runInNewContext(readSource('voice-clone.js'), {
+    document: doc2.doc,
+    window: { confirm: () => true },
+    localStorage: doc2.createStorage(),
+    chrome: {
+      permissions: { request: async () => true },
+      runtime: {
+        sendMessage: (payload, cb) => dispatchBg(payload, extSender).then((r) => { if (cb) cb(r); return r; })
+      }
+    },
+    FileReader: class { readAsDataURL() { this.result = 'data:audio/wav;base64,UklGRg=='; this.onload(); } },
+    fetch: async () => { throw new Error('留空复用后台密钥时不应由前端直连 fetch'); },
+    URL: { createObjectURL: (blob) => 'blob:cosy-' + cosySounds.push(blob), revokeObjectURL: () => {} },
+    atob, Blob, AbortController, setTimeout, clearTimeout
+  }, { filename: 'voice-clone.js' });
+  await delay(20);
+  node2('voice').value = cosyVoice;
+  node2('voice').dispatchEvent({ type: 'change' });
+  node2('text').value = 'Verify cosy voice.';
+  node2('text').dispatchEvent({ type: 'input' });
+  node2('synthesize').click();
+  await delay(30);
+  assert.strictEqual(cosySounds.length, 1, '待实测 CosyVoice 音色应在克隆页试听成功');
+  assert.deepStrictEqual(fetchCalls.at(-1).body, {
+    model: 'cosyvoice-v3-flash',
+    input: { text: 'Verify cosy voice.', voice: cosyVoice, format: 'mp3' }
+  }, 'CosyVoice HTTP 请求体必须与百炼官方文档一致将 voice/format 放入 input');
+  node2('use-synth').click();
+  await delay(30);
+  await fe.api.refreshVoiceCloneState(true);
+  assert.strictEqual(labelOf(cosyVoice), '克隆 · 测试Cosy（CosyVoice Flash）', '试听并启用后应同步进入侧栏并标注模型');
+  const okCosyTts = await dispatchBg({
+    type: 'TTS',
+    reqId: 'req-cosy-verified',
+    text: 'Ready after preview.',
+    voice: cosyVoice
+  }, webSender);
+  assert.strictEqual(okCosyTts.ok, true);
+  assert.strictEqual(okCosyTts.provider, 'bailian_clone');
+
+  // 7) 清除后台密钥后，使用克隆音色必须明确报错、绝不静默回退 Edge TTS
+  await dispatchBg({ type: 'SET_VOICE_CLONE_CONFIG', config: { clearKey: true } }, extSender);
+  const noKeyRes = await dispatchBg({
+    type: 'TTS',
+    reqId: 'req-clone-nokey',
+    text: 'Should fail cleanly.',
+    voice: voice1
+  }, webSender);
+  assert.strictEqual(noKeyRes.ok, false);
+  assert.match(noKeyRes.err, /未保存百炼声音克隆密钥/);
+});
+
+test('94.voice_clone_security_and_races: 课程页防付费触发、清密防回写、冷读竞态、旧页改名锁与新加坡地域计费', async () => {
+  const model = 'qwen-audio-3.1-tts-flash';
+  const voice1 = model + '-readaloud-sec1';
+  const voice2 = model + '-readaloud-sec2';
+  const originOld = 'https://ws-old.cn-beijing.maas.aliyuncs.com';
+  const originNew = 'https://ws-new.cn-beijing.maas.aliyuncs.com';
+  const extSender = { id: 'ext-test-id', url: 'chrome-extension://ext-test-id/voice-clone.html', origin: 'chrome-extension://ext-test-id' };
+  const webSender = { id: 'ext-test-id', tab: { id: 88, url: 'https://ucontent.unipus.cn/_utalk2_default/pc.html#/course' }, url: 'https://ucontent.unipus.cn/_utalk2_default/pc.html#/course', frameId: 0 };
+
+  // --- 场景 1：[P1] 课程页无法间接触发付费合成（改 localStorage 或伪造 TTS 均拦截） ---
+  let paidFetchCount = 0;
+  const bg1 = loadBackgroundSandbox({
+    grantedOrigins: [originOld + '/*', originNew + '/*'],
+    fetch: async () => {
+      paidFetchCount++;
+      return Object.assign(new MockResponse('event:result\r\ndata:{"output":{"audio":{"data":"AQID"}}}\r\n\r\nevent:result\r\ndata:{"output":{"finish_reason":"stop"}}'), {
+        headers: new Map([['content-type', 'text/event-stream; charset=utf-8']])
+      });
+    }
+  });
+  const dispatch1 = (msg, sender) => new Promise((resolve) => bg1.listeners.onMessage(msg, sender, resolve));
+  await dispatch1({
+    type: 'SET_VOICE_CLONE_CONFIG',
+    config: {
+      regionId: 'cn-beijing',
+      workspaceId: 'ws-old',
+      apiKey: 'sk-old-secret-1111',
+      voices: [{ id: voice1, status: 'OK', name: '旧音色' }]
+    }
+  }, extSender);
+  // 此时尚未显式启用 activeVoiceId：课程页篡改 localStorage 与直接伪造 TTS 都绝不能触发百炼请求
+  const fe1 = loadContentSandbox({
+    onRuntimeMessage: async (msg) => {
+      if (msg.type === 'GET_VOICE_CLONE_CONFIG' || msg.type === 'TTS' || msg.type === 'CLEAR_VOICE_CLONE_ACTIVE') {
+        return dispatch1(msg, webSender);
+      }
+      if (msg.type === 'GET_ONBOARD_STATE') return { ok: true, ack: true, guide: true };
+      if (msg.type === 'GET_AI_CONFIG') return { ok: true, configured: true, hostGranted: true, model: 'gpt-4o-mini' };
+      return { ok: true };
+    }
+  });
+  fe1.localStore.setItem('unipusHelperVoice', voice1);
+  await fe1.api.boot();
+  await fe1.api.refreshVoiceCloneState(true);
+  assert.strictEqual(fe1.api.voiceGet(), 'en-GB-SoniaNeural', '课程页 localStorage 写入克隆音色 ID 必须被忽略');
+  const blockedPaidTts = await dispatch1({ type: 'TTS', reqId: 'req-unauth-1', text: 'Should not charge.', voice: voice1 }, webSender);
+  assert.strictEqual(blockedPaidTts.ok, false);
+  assert.match(blockedPaidTts.err, /未在「声音克隆」页启用/);
+  assert.strictEqual(paidFetchCount, 0, '未在扩展页显式启用时绝不能发起任何百炼付费请求');
+  // 课程页点选未启用的克隆音色下拉项，会被拦截并还原回免费 Edge 音色
+  fe1.api.uiVoice.value = voice1;
+  fe1.api.uiVoice.dispatchEvent({ type: 'change' });
+  assert.strictEqual(fe1.api.uiVoice.value, 'en-GB-SoniaNeural', '课程页不得单方面激活未启用的克隆音色');
+
+  // --- 场景 2：[P1] 清除密钥后清空输入框与勾选，再点刷新音色绝不重新保存旧密钥 ---
+  const html = readSource('ai-settings.html');
+  const buildClonePage = (dispatchFn, opts = {}) => {
+    const dom = createMockDom();
+    const detailsEl = dom.h('details', { id: 'voice-clone-details' });
+    dom.doc.body.appendChild(detailsEl);
+    for (const [, tag, id] of html.matchAll(/<(\w+)[^<>]*\sid="(clone-[\w-]+)"/g)) {
+      dom.doc.body.appendChild(dom.h(tag, { id }));
+    }
+    const modelSel = dom.doc.getElementById('clone-model');
+    for (const [, val, text] of html.matchAll(/<option value="([^"]+)">([^<]+)<\/option>/g)) {
+      if (val === 'cn-beijing' || val === 'ap-southeast-1') continue;
+      modelSel.appendChild(dom.h('option', { value: val }, [text]));
+    }
+    modelSel.value = 'qwen-audio-3.1-tts-flash';
+    const node = (name) => dom.doc.getElementById('clone-' + name);
+    node('region').value = 'cn-beijing';
+    node('file').files = [];
+    node('result').hidden = true;
+    node('rename-row').hidden = true;
+    node('audio').pause = () => {};
+    node('audio').load = () => {};
+    node('remember').checked = true;
+    const msgListeners = [];
+    vm.runInNewContext(readSource('voice-clone.js'), {
+      document: dom.doc,
+      window: { confirm: () => true, prompt: () => opts.promptValue ?? '新名字' },
+      location: { search: opts.search || '', hash: '' },
+      URLSearchParams,
+      localStorage: dom.createStorage(),
+      chrome: {
+        permissions: { request: async () => true },
+        runtime: {
+          sendMessage: (payload, cb) => dispatchFn(payload, extSender).then((r) => { if (cb) cb(r); return r; }),
+          onMessage: { addListener: (fn) => msgListeners.push(fn) }
+        }
+      },
+      FileReader: class { readAsDataURL() { this.result = 'data:audio/wav;base64,UklGRg=='; this.onload(); } },
+      fetch: opts.fetch || (async () => new MockResponse({ output: { voice_list: [{ voice_id: voice1, target_model: model, status: 'OK' }] } })),
+      URL: { createObjectURL: () => 'blob:test', revokeObjectURL: () => {} },
+      atob, Blob, AbortController, setTimeout, clearTimeout
+    }, { filename: 'voice-clone.js' });
+    return { dom, node, detailsEl, msgListeners };
+  };
+
+  const pageClear = buildClonePage(dispatch1);
+  await delay(20);
+  pageClear.node('key').value = 'sk-old-secret-1111';
+  pageClear.node('remember').checked = true;
+  pageClear.node('clear-saved').click();
+  await delay(0);
+  assert.strictEqual(pageClear.node('confirm-modal').open, true, '清除已保存密钥应弹出原生确认框');
+  pageClear.node('confirm-modal').returnValue = 'confirm';
+  pageClear.node('confirm-modal').open = false;
+  pageClear.node('confirm-modal').dispatchEvent({ type: 'close' });
+  await delay(20);
+  assert.strictEqual(pageClear.node('key').value, '', '清除已保存密钥后必须清空密码框');
+  assert.strictEqual(pageClear.node('remember').checked, false, '清除已保存密钥后必须取消自动保存勾选');
+  pageClear.node('refresh').click();
+  await delay(20);
+  const afterClearRefresh = await dispatch1({ type: 'GET_VOICE_CLONE_CONFIG' }, extSender);
+  assert.strictEqual(afterClearRefresh.hasKey, false, '清除密钥后点击刷新音色绝不得把旧密钥写回后台');
+
+  // --- 场景 3：[P2] 后台冷启动读取竞态：磁盘已清空后，迟到的冷读绝不把旧密钥写回内存 ---
+  const backingCaches = createMemoryCaches();
+  const seedCache = await backingCaches.open('unipus-helper-state-v1');
+  await seedCache.put('https://unipus-helper.local/voice-clone-config', new MockResponse(JSON.stringify({
+    regionId: 'cn-beijing',
+    workspaceId: 'ws-old',
+    apiKey: 'sk-cold-stale-8888',
+    voices: [{ id: voice1, status: 'OK' }],
+    activeVoiceId: voice1,
+    updatedAt: 100
+  })));
+  let holdFirstMatch = true;
+  let releaseStaleRead = null;
+  const racyCaches = {
+    open: async (name) => {
+      const real = await backingCaches.open(name);
+      return {
+        put: (k, v) => real.put(k, v),
+        delete: (k) => real.delete(k),
+        match: async (k) => {
+          if (k === 'https://unipus-helper.local/voice-clone-config' && holdFirstMatch) {
+            holdFirstMatch = false;
+            const staleResp = await real.match(k);
+            await new Promise((r) => { releaseStaleRead = r; });
+            return staleResp;
+          }
+          return real.match(k);
+        }
+      };
+    }
+  };
+  const bgRace = loadBackgroundSandbox({ caches: racyCaches, grantedOrigins: [originOld + '/*'] });
+  const dispatchRace = (msg, sender) => new Promise((resolve) => bgRace.listeners.onMessage(msg, sender, resolve));
+  const coldReadPromise = dispatchRace({ type: 'GET_VOICE_CLONE_CONFIG' }, extSender);
+  await delay(10);
+  assert.ok(typeof releaseStaleRead === 'function', '冷读应挂起在 cache.match');
+  const clearDuringCold = await dispatchRace({ type: 'SET_VOICE_CLONE_CONFIG', config: { clearKey: true } }, extSender);
+  assert.strictEqual(clearDuringCold.hasKey, false);
+  releaseStaleRead();
+  await coldReadPromise;
+  const afterRace = await dispatchRace({ type: 'GET_VOICE_CLONE_CONFIG' }, extSender);
+  assert.strictEqual(afterRace.hasKey, false, '迟到的冷读绝不可把已清空的旧密钥写回内存');
+  assert.strictEqual(afterRace.activeVoiceId, '');
+
+  // --- 场景 4：[P2] 旧标签页改名绝不切回旧空间或清空新空间密钥 ---
+  const bgTabs = loadBackgroundSandbox({ grantedOrigins: [originOld + '/*', originNew + '/*'] });
+  const dispatchTabs = (msg, sender) => new Promise((resolve) => bgTabs.listeners.onMessage(msg, sender, resolve));
+  await dispatchTabs({
+    type: 'SET_VOICE_CLONE_CONFIG',
+    config: { regionId: 'cn-beijing', workspaceId: 'ws-old', apiKey: 'sk-ws-old', voices: [{ id: voice1, status: 'OK' }] }
+  }, extSender);
+  const oldTab = buildClonePage(dispatchTabs, { promptValue: '旧页新名字' });
+  await delay(20);
+  assert.strictEqual(oldTab.node('workspace').value, 'ws-old');
+  // 模拟另一标签页切换到 ws-new 并保存新密钥（此时不通知旧标签页，验证后台硬拦截）
+  await dispatchTabs({
+    type: 'SET_VOICE_CLONE_CONFIG',
+    config: { regionId: 'cn-beijing', workspaceId: 'ws-new', apiKey: 'sk-ws-new-9999', voices: [{ id: voice2, status: 'OK' }] }
+  }, extSender);
+  oldTab.node('rename').click();
+  assert.strictEqual(oldTab.node('rename-row').hidden, false, '点击重命名应展开行内编辑条');
+  oldTab.node('rename-input').value = '旧页新名字';
+  oldTab.node('rename-save').click();
+  await delay(20);
+  const afterOldRename = await dispatchTabs({ type: 'GET_VOICE_CLONE_CONFIG' }, extSender);
+  assert.strictEqual(afterOldRename.workspaceId, 'ws-new', '旧标签页改名绝不可切回旧业务空间');
+  assert.strictEqual(afterOldRename.hasKey, true, '旧标签页改名绝不可清空新业务空间密钥');
+  assert.match(oldTab.node('status').textContent, /已切换到其他业务空间/);
+
+  // --- 场景 5 & 6：[P2] 新加坡地域绝不误显北京免费额度与北京价格 + section=voice-clone 自动展开 ---
+  const regionPage = buildClonePage(dispatchTabs, { search: '?embedded=1&section=voice-clone' });
+  await delay(20);
+  assert.strictEqual(regionPage.detailsEl.open, true, '带 section=voice-clone 参数打开设置页应自动展开声音克隆折叠区');
+  const badgesText = () => regionPage.node('model-badges').children.map((c) => c.textContent).join(' | ');
+  assert.match(badgesText(), /北京含新人免费额度/, '北京地域应显示 Qwen 3.1 Flash 免费额度');
+  regionPage.node('region').value = 'ap-southeast-1';
+  regionPage.node('region').dispatchEvent({ type: 'change' });
+  assert.match(badgesText(), /新加坡无免费额度/, '切到新加坡地域必须显示新加坡无免费额度');
+  assert.ok(!badgesText().includes('含新人免费额度'), '新加坡地域绝不可误显示含新人免费额度');
+  regionPage.node('model').value = 'qwen-audio-3.1-tts-plus';
+  regionPage.node('model').dispatchEvent({ type: 'change' });
+  assert.match(badgesText(), /新加坡无免费额度/, '新加坡地域 Qwen 3.1 Plus 也不可误显示免费额度');
+  assert.match(badgesText(), /2\.19/, '新加坡地域 Qwen 3.1 Plus 应显示新加坡参考价');
+});
+
+test('95.voice_clone_audit_fixes: 声音克隆密钥撤销、临时连接、跨页列表同步与音频校验', async () => {
+  const model = 'qwen-audio-3.1-tts-flash';
+  const v1 = model + '-readaloud-a1';
+  const v2 = model + '-readaloud-a2';
+  const vCosy = 'cosyvoice-v3-flash-readaloud-c1';
+  const originA = 'https://ws-alpha.cn-beijing.maas.aliyuncs.com';
+  const originB = 'https://ws-beta.cn-beijing.maas.aliyuncs.com';
+  const extSender = { id: 'ext-test-id', url: 'chrome-extension://ext-test-id/ai-settings.html', origin: 'chrome-extension://ext-test-id' };
+  const webSender = { id: 'ext-test-id', tab: { id: 95, url: 'https://ucontent.unipus.cn/_utalk2_default/pc.html#/course' }, url: 'https://ucontent.unipus.cn/_utalk2_default/pc.html#/course', frameId: 0 };
+  const html = readSource('ai-settings.html');
+
+  const mountTab = (dispatchFn, opts = {}) => {
+    const dom = createMockDom();
+    const detailsEl = dom.h('details', { id: 'voice-clone-details' });
+    dom.doc.body.appendChild(detailsEl);
+    for (const [, tag, id] of html.matchAll(/<(\w+)[^<>]*\sid="(clone-[\w-]+)"/g)) {
+      dom.doc.body.appendChild(dom.h(tag, { id }));
+    }
+    const modelSel = dom.doc.getElementById('clone-model');
+    for (const [, val, text] of html.matchAll(/<option value="([^"]+)">([^<]+)<\/option>/g)) {
+      if (val === 'cn-beijing' || val === 'ap-southeast-1') continue;
+      modelSel.appendChild(dom.h('option', { value: val }, [text]));
+    }
+    modelSel.value = model;
+    const node = (name) => dom.doc.getElementById('clone-' + name);
+    node('region').value = 'cn-beijing';
+    node('file').files = [];
+    node('result').hidden = true;
+    node('rename-row').hidden = true;
+    node('audio').pause = () => {};
+    node('audio').load = () => {};
+    node('remember').checked = opts.remember !== undefined ? opts.remember : true;
+    const storage = opts.storage || dom.createStorage();
+    const msgListeners = [];
+    const env = {
+      document: dom.doc,
+      window: { confirm: () => true, prompt: () => '' },
+      location: { search: opts.search || '', hash: '' },
+      URLSearchParams,
+      localStorage: storage,
+      chrome: {
+        permissions: { request: opts.requestPermissions || (async () => true) },
+        runtime: {
+          sendMessage: (payload, cb) => dispatchFn(payload, extSender).then((r) => { if (cb) cb(r); return r; }),
+          onMessage: { addListener: (fn) => msgListeners.push(fn) }
+        }
+      },
+      FileReader: opts.FileReader || class {
+        readAsDataURL(sample) {
+          if (sample && sample._dataUrl) this.result = sample._dataUrl;
+          else this.result = 'data:audio/wav;base64,UklGRg==';
+          this.onload();
+        }
+      },
+      fetch: opts.fetch || (async () => new MockResponse({ output: { voice_list: [{ voice_id: v1, target_model: model, status: 'OK' }] } })),
+      URL: { createObjectURL: () => 'blob:audit-test', revokeObjectURL: () => {} },
+      atob, Blob, DataView, Uint8Array, AbortController, setTimeout, clearTimeout
+    };
+    if (opts.AudioContext) env.AudioContext = opts.AudioContext;
+    vm.runInNewContext(readSource('voice-clone.js'), env, { filename: 'voice-clone.js' });
+    return {
+      dom, node, storage,
+      broadcast: (msg) => msgListeners.forEach((fn) => fn(msg)),
+      confirmModal: (val = 'confirm') => {
+        node('confirm-modal').returnValue = val;
+        node('confirm-modal').open = false;
+        node('confirm-modal').dispatchEvent({ type: 'close' });
+      }
+    };
+  };
+
+  // --- 1A. [P1] 多标签页竞态：B 页在途刷新/保存带旧密钥时 A 页清除密钥，B 页返回后旧密钥绝不写回 ---
+  const bg1 = loadBackgroundSandbox({ grantedOrigins: [originA + '/*', originB + '/*'] });
+  const dispatch1 = (msg, sender) => new Promise((resolve) => bg1.listeners.onMessage(msg, sender, resolve));
+  await dispatch1({
+    type: 'SET_VOICE_CLONE_CONFIG',
+    config: { regionId: 'cn-beijing', workspaceId: 'ws-alpha', apiKey: 'sk-alpha-old-1111', voices: [{ id: v1, status: 'OK', name: '音色1' }] }
+  }, extSender);
+  let releaseTabBFetch = null;
+  const tabA = mountTab(dispatch1);
+  const tabB = mountTab(dispatch1, {
+    fetch: async () => {
+      await new Promise((r) => { releaseTabBFetch = r; });
+      return new MockResponse({ output: { voice_list: [{ voice_id: v1, target_model: model, status: 'OK' }] } });
+    }
+  });
+  await delay(20);
+  tabB.node('key').value = 'sk-alpha-old-1111';
+  tabB.node('remember').checked = true;
+  tabB.node('sync').click();
+  await delay(15);
+  assert.ok(typeof releaseTabBFetch === 'function', 'B 页应挂起在 fetch');
+  // A 页确认清除密钥，同时广播给 B 页
+  tabA.node('clear-saved').click();
+  await delay(5);
+  tabA.confirmModal('confirm');
+  await delay(20);
+  tabB.broadcast({ type: 'VOICE_CLONE_CONFIG_CHANGED' });
+  await delay(15);
+  const midCleared = await dispatch1({ type: 'GET_VOICE_CLONE_CONFIG' }, extSender);
+  assert.strictEqual(midCleared.hasKey, false, 'A 页清除后后台必须已无密钥');
+  // 释放 B 页在途刷新/保存
+  releaseTabBFetch();
+  await delay(25);
+  const afterTabBReturn = await dispatch1({ type: 'GET_VOICE_CLONE_CONFIG' }, extSender);
+  assert.strictEqual(afterTabBReturn.hasKey, false, 'B 页在途刷新/保存返回后绝不可将旧密钥写回后台');
+  assert.strictEqual(tabB.node('key').value, '', 'B 页收到清密广播后应同步清空输入框');
+  assert.strictEqual(tabB.node('remember').checked, false, 'B 页收到清密广播后应取消保存勾选');
+
+  // --- 1B. [P1] A 页已打开清除确认框后，B 页切到新空间保存，A 页再点确认绝不清空 B 空间新密钥 ---
+  await dispatch1({
+    type: 'SET_VOICE_CLONE_CONFIG',
+    config: { regionId: 'cn-beijing', workspaceId: 'ws-alpha', apiKey: 'sk-alpha-2222', voices: [{ id: v1, status: 'OK' }] }
+  }, extSender);
+  const tabClearA = mountTab(dispatch1);
+  await delay(20);
+  tabClearA.node('clear-saved').click();
+  await delay(5);
+  assert.strictEqual(tabClearA.node('confirm-modal').open, true, 'A 页应弹出清除确认框');
+  // 期间 B 页切换到 ws-beta 并保存新密钥（刻意不广播给 A 页，验证后台乐观锁+空间校验硬拦截）
+  await dispatch1({
+    type: 'SET_VOICE_CLONE_CONFIG',
+    config: { regionId: 'cn-beijing', workspaceId: 'ws-beta', apiKey: 'sk-beta-new-9999', voices: [{ id: v2, status: 'OK' }] }
+  }, extSender);
+  tabClearA.confirmModal('confirm');
+  await delay(25);
+  const afterStaleClear = await dispatch1({ type: 'GET_VOICE_CLONE_CONFIG' }, extSender);
+  assert.strictEqual(afterStaleClear.workspaceId, 'ws-beta', 'A 页旧确认框绝不可影响新空间');
+  assert.strictEqual(afterStaleClear.hasKey, true, 'A 页旧确认框绝不可清空新空间 ws-beta 的密钥');
+
+  // --- 2. [P1] 取消勾选“保存密钥”时，点击“保存连接并刷新音色”或“启用”绝不落盘密钥 ---
+  const bg2 = loadBackgroundSandbox({ grantedOrigins: [originA + '/*'] });
+  const dispatch2 = (msg, sender) => new Promise((resolve) => bg2.listeners.onMessage(msg, sender, resolve));
+  const tabNoSave = mountTab(dispatch2);
+  await delay(20);
+  tabNoSave.node('workspace').value = 'ws-alpha';
+  tabNoSave.node('workspace').dispatchEvent({ type: 'input' });
+  tabNoSave.node('key').value = 'sk-temp-never-save';
+  tabNoSave.node('key').dispatchEvent({ type: 'input' });
+  tabNoSave.node('remember').checked = false;
+  tabNoSave.node('remember').dispatchEvent({ type: 'change' });
+  assert.strictEqual(tabNoSave.node('sync').disabled, true, '未勾选保存时「保存连接并刷新音色」应禁用');
+  // 即使脚本强制触发点击也绝不落盘密钥
+  tabNoSave.node('sync').dispatchEvent({ type: 'click' });
+  await delay(20);
+  const cfgNoSave = await dispatch2({ type: 'GET_VOICE_CLONE_CONFIG' }, extSender);
+  assert.strictEqual(cfgNoSave.hasKey, false, '取消勾选保存后密钥绝不可落盘');
+  assert.match(tabNoSave.node('sync-status').textContent, /未勾选/);
+
+  // --- 3. [P1] 启用克隆音色后，课程页侧栏试听控件必须校验 event.isTrusted === true ---
+  let paidTtsCalls = 0;
+  const bg3 = loadBackgroundSandbox({
+    grantedOrigins: [originA + '/*'],
+    fetch: async () => {
+      paidTtsCalls++;
+      return Object.assign(new MockResponse('event:result\r\ndata:{"output":{"audio":{"data":"AQID"}}}\r\n\r\nevent:result\r\ndata:{"output":{"finish_reason":"stop"}}'), {
+        headers: new Map([['content-type', 'text/event-stream; charset=utf-8']])
+      });
+    }
+  });
+  const dispatch3 = (msg, sender) => new Promise((resolve) => bg3.listeners.onMessage(msg, sender, resolve));
+  await dispatch3({
+    type: 'SET_VOICE_CLONE_CONFIG',
+    config: { regionId: 'cn-beijing', workspaceId: 'ws-alpha', apiKey: 'sk-active-3333', activeVoiceId: v1, voices: [{ id: v1, status: 'OK', name: '私人音色1' }] }
+  }, extSender);
+  const fe3 = loadContentSandbox({
+    onRuntimeMessage: async (msg) => {
+      if (msg.type === 'GET_VOICE_CLONE_CONFIG' || msg.type === 'TTS' || msg.type === 'CLEAR_VOICE_CLONE_ACTIVE') {
+        return dispatch3(msg, webSender);
+      }
+      if (msg.type === 'GET_ONBOARD_STATE') return { ok: true, ack: true, guide: true };
+      if (msg.type === 'GET_AI_CONFIG') return { ok: true, configured: true, hostGranted: true, model: 'gpt-4o-mini' };
+      return { ok: true };
+    }
+  });
+  try {
+    await fe3.api.boot();
+    await fe3.api.refreshVoiceCloneState(true);
+    assert.strictEqual(fe3.api.voiceGet(), v1);
+    const previewBtn = fe3.api.uiRate.parentNode.querySelector('.uh-preview-btn');
+    assert.ok(previewBtn, '侧栏应存在试听按钮');
+    // 伪造非用户手势点击（isTrusted: false）必须拦截，0 次付费合成
+    previewBtn.dispatchEvent({ type: 'click', isTrusted: false });
+    await delay(20);
+    assert.strictEqual(paidTtsCalls, 0, '非本人点击（isTrusted=false）绝不可触发克隆音色付费试听');
+    // 真实用户手势点击（isTrusted: true）正常放行
+    previewBtn.dispatchEvent({ type: 'click', isTrusted: true });
+    await delay(30);
+    assert.strictEqual(paidTtsCalls, 1, '本人点击（isTrusted=true）应正常触发克隆音色试听');
+
+    // --- 7A. 清除密钥后，课程页侧栏必须彻底清空私人音色名称与 ID ---
+    await dispatch3({ type: 'SET_VOICE_CLONE_CONFIG', config: { clearKey: true } }, extSender);
+    const pubAfterClear = await dispatch3({ type: 'GET_VOICE_CLONE_CONFIG' }, webSender);
+    assert.strictEqual(pubAfterClear.configured, false);
+    assert.strictEqual(pubAfterClear.voices.length, 0, '清密后发给课程页的配置不得包含私人音色列表');
+    assert.strictEqual(pubAfterClear.readyVoices.length, 0);
+    await fe3.api.refreshVoiceCloneState(true);
+    const optsAfterClear = [];
+    const walkOpts = (el) => {
+      if (!el) return;
+      if (String(el.tagName || '').toUpperCase() === 'OPTION') optsAfterClear.push({ value: el.value, text: el.textContent });
+      for (const c of (el.children || [])) walkOpts(c);
+    };
+    walkOpts(fe3.api.uiVoice);
+    assert.strictEqual(optsAfterClear.some((o) => o.value === v1 || o.text.includes('私人音色1')), false, '清密后课程页下拉框不得残留私人音色名称或 ID');
+  } finally {
+    fe3.cleanup();
+  }
+
+  // --- 4. 工作空间切换隔离：表单显示 B 空间时不载入 A 的私人音色；切空间/地域清空密钥、录音与授权勾选 ---
+  const bg4 = loadBackgroundSandbox({ grantedOrigins: [originA + '/*', originB + '/*'] });
+  const dispatch4 = (msg, sender) => new Promise((resolve) => bg4.listeners.onMessage(msg, sender, resolve));
+  await dispatch4({
+    type: 'SET_VOICE_CLONE_CONFIG',
+    config: { regionId: 'cn-beijing', workspaceId: 'ws-alpha', apiKey: 'sk-a-4444', voices: [{ id: v1, status: 'OK', name: 'A的私人音色' }] }
+  }, extSender);
+  const preStorage = createMockDom().createStorage();
+  preStorage.setItem('voiceCloneWorkspace', JSON.stringify({ regionId: 'cn-beijing', workspaceId: 'ws-beta' }));
+  const tabIso = mountTab(dispatch4, { storage: preStorage });
+  await delay(20);
+  assert.strictEqual(tabIso.node('workspace').value, 'ws-beta');
+  assert.strictEqual(tabIso.node('voice').value, '', '表单显示 ws-beta 时绝不可把 ws-alpha 的音色载入下拉框');
+  const voiceTextsIso = tabIso.node('voice').children.map((o) => o.textContent).join('|');
+  assert.ok(!voiceTextsIso.includes('A的私人音色') && !voiceTextsIso.includes(v1), 'ws-beta 下拉框不得泄露 ws-alpha 私人音色名称或 ID');
+  // 填好密钥、录音、授权后切换地域/空间 -> 三者必须全部清空
+  tabIso.node('key').value = 'sk-beta-old-secret';
+  tabIso.node('file').files = [{ name: 'sample.wav', size: 1024 }];
+  tabIso.node('authorized').checked = true;
+  tabIso.node('region').value = 'ap-southeast-1';
+  tabIso.node('region').dispatchEvent({ type: 'change' });
+  assert.strictEqual(tabIso.node('key').value, '', '切换地域后必须清空旧 API Key 输入框');
+  assert.strictEqual(tabIso.node('file').files.length, 0, '切换地域后必须清空已选录音');
+  assert.strictEqual(tabIso.node('authorized').checked, false, '切换地域后必须取消录音授权勾选');
+
+  // --- 5. 多标签页增量变更：A 页删 v1 后 B 页仅给 v2 改名，v1 不得复活 ---
+  const bg5 = loadBackgroundSandbox({
+    grantedOrigins: [originA + '/*'],
+    fetch: async () => new MockResponse({ output: {} })
+  });
+  const dispatch5 = (msg, sender) => new Promise((resolve) => bg5.listeners.onMessage(msg, sender, resolve));
+  await dispatch5({
+    type: 'SET_VOICE_CLONE_CONFIG',
+    config: {
+      regionId: 'cn-beijing',
+      workspaceId: 'ws-alpha',
+      apiKey: 'sk-a-5555',
+      voices: [{ id: v1, status: 'OK', name: '旧一' }, { id: v2, status: 'OK', name: '旧二' }]
+    }
+  }, extSender);
+  const tabDelA = mountTab(dispatch5);
+  const tabRenB = mountTab(dispatch5);
+  await delay(20);
+  // A 页删除 v1
+  tabDelA.node('voice').value = v1;
+  tabDelA.node('delete').click();
+  await delay(5);
+  tabDelA.confirmModal('confirm');
+  await delay(25);
+  const afterDelA = await dispatch5({ type: 'GET_VOICE_CLONE_CONFIG' }, extSender);
+  assert.deepStrictEqual(Array.from(afterDelA.voices, (x) => x.id), [v2], 'A 页删除后后台应只剩 v2');
+  // B 页尚未刷新列表，直接给 v2 改名
+  tabRenB.node('voice').value = v2;
+  tabRenB.node('rename').click();
+  tabRenB.node('rename-input').value = '全新名称2';
+  tabRenB.node('rename-save').click();
+  await delay(25);
+  const afterRenB = await dispatch5({ type: 'GET_VOICE_CLONE_CONFIG' }, extSender);
+  assert.deepStrictEqual(Array.from(afterRenB.voices, (x) => x.id), [v2], 'B 页给 v2 改名绝不可把已删除的 v1 写活');
+  assert.strictEqual(afterRenB.voices[0].name, '全新名称2', 'v2 改名应成功生效');
+
+  // --- 6. 冷启动缓存读失败：绝不当作空配置覆盖磁盘，只清密钥应返回 CONFIG_READ_FAILED 并保全原数据 ---
+  const backing6 = createMemoryCaches();
+  const c6 = await backing6.open('unipus-helper-state-v1');
+  await c6.put('https://unipus-helper.local/voice-clone-config', new MockResponse(JSON.stringify({
+    regionId: 'cn-beijing',
+    workspaceId: 'ws-alpha',
+    apiKey: 'sk-keep-6666',
+    voices: [{ id: v1, status: 'OK', name: '保一' }, { id: v2, status: 'OK', name: '保二' }],
+    activeVoiceId: v1,
+    revision: 3,
+    updatedAt: 1000
+  })));
+  let failReadsLeft = 2; // 连续两次失败覆盖重试，触发 CONFIG_READ_FAILED
+  const flakyCaches6 = {
+    open: async (name) => {
+      const real = await backing6.open(name);
+      return {
+        put: (k, v) => real.put(k, v),
+        delete: (k) => real.delete(k),
+        match: async (k) => {
+          if (k === 'https://unipus-helper.local/voice-clone-config' && failReadsLeft > 0) {
+            failReadsLeft--;
+            throw new Error('Transient Cache I/O error');
+          }
+          return real.match(k);
+        }
+      };
+    }
+  };
+  const bg6 = loadBackgroundSandbox({ caches: flakyCaches6, grantedOrigins: [originA + '/*'] });
+  const dispatch6 = (msg, sender) => new Promise((resolve) => bg6.listeners.onMessage(msg, sender, resolve));
+  const failClear = await dispatch6({ type: 'SET_VOICE_CLONE_CONFIG', config: { clearKey: true } }, extSender);
+  assert.strictEqual(failClear.ok, false, '读盘失败时清密必须返回失败');
+  assert.strictEqual(failClear.code, 'CONFIG_READ_FAILED');
+  // 缓存恢复后再读 -> 原空间与两个音色完好无损
+  const intactAfterFail = await dispatch6({ type: 'GET_VOICE_CLONE_CONFIG' }, extSender);
+  assert.strictEqual(intactAfterFail.workspaceId, 'ws-alpha', '读盘失败绝不可清空原业务空间');
+  assert.strictEqual(intactAfterFail.hasKey, true, '读盘失败绝不可覆盖原密钥');
+  assert.strictEqual(intactAfterFail.voices.length, 2, '读盘失败绝不可清空原音色条目');
+
+  // --- 7B. 超过 50 个音色刷新时界面明确提示本地缓存上限截断 ---
+  const voices51 = Array.from({ length: 51 }, (_, i) => ({
+    voice_id: model + '-readaloud-n' + String(i + 1).padStart(2, '0'),
+    target_model: model,
+    status: 'OK'
+  }));
+  const tab51 = mountTab(dispatch2, {
+    fetch: async (_url, opts) => {
+      const body = JSON.parse(opts.body);
+      const pIdx = body.input.page_index || 0;
+      const pSize = body.input.page_size || 10;
+      return new MockResponse({ output: { voice_list: voices51.slice(pIdx * pSize, (pIdx + 1) * pSize) } });
+    }
+  });
+  await delay(15);
+  tab51.node('workspace').value = 'ws-alpha';
+  tab51.node('key').value = 'sk-51-voices';
+  tab51.node('refresh').click();
+  await delay(35);
+  assert.match(tab51.node('status').textContent, /51.*50/, '刷新 51 个音色时界面必须提示 50 个本地缓存截断上限');
+
+  // --- 8. 地域与计费：北京 v3.5 显示 1 万字免费额度；新加坡禁用 v3.5/v2 并拦截上传 ---
+  let sgUploadCalls = 0;
+  const tabRegion = mountTab(dispatch2, {
+    fetch: async () => { sgUploadCalls++; return new MockResponse({ output: { voice_id: 'cosyvoice-v2-readaloud-x' } }); }
+  });
+  await delay(15);
+  const badgeStr = () => tabRegion.node('model-badges').children.map((c) => c.textContent).join(' | ');
+  tabRegion.node('model').value = 'cosyvoice-v3.5-plus';
+  tabRegion.node('model').dispatchEvent({ type: 'change' });
+  assert.match(badgeStr(), /北京含 1 万字免费额度/, '北京 CosyVoice v3.5 Plus 应显示 1 万字免费额度');
+  tabRegion.node('model').value = 'cosyvoice-v3.5-flash';
+  tabRegion.node('model').dispatchEvent({ type: 'change' });
+  assert.match(badgeStr(), /北京含 1 万字免费额度/, '北京 CosyVoice v3.5 Flash 应显示 1 万字免费额度');
+  // 切换新加坡 -> v3.5 Plus/Flash 与 v2 均禁用，并自动切离不支持模型
+  tabRegion.node('region').value = 'ap-southeast-1';
+  tabRegion.node('region').dispatchEvent({ type: 'change' });
+  const optMap = new Map(tabRegion.node('model').querySelectorAll('option').map((o) => [o.value, o]));
+  assert.strictEqual(optMap.get('cosyvoice-v3.5-plus').disabled, true);
+  assert.strictEqual(optMap.get('cosyvoice-v3.5-flash').disabled, true);
+  assert.strictEqual(optMap.get('cosyvoice-v2').disabled, true);
+  assert.strictEqual(optMap.get('cosyvoice-v3-flash').disabled, false);
+  assert.strictEqual(tabRegion.node('model').value, 'qwen-audio-3.1-tts-flash', '切到新加坡时不支持的模型应自动切回默认模型');
+  // 即使强行写入 cosyvoice-v2 点击上传，前后端均拦截
+  tabRegion.node('workspace').value = 'ws-sg';
+  tabRegion.node('key').value = 'sk-sg-test';
+  tabRegion.node('model').value = 'cosyvoice-v2';
+  tabRegion.node('file').files = [{ name: 'ok.wav', size: 1024 }];
+  tabRegion.node('authorized').checked = true;
+  tabRegion.node('create').dispatchEvent({ type: 'click' });
+  await delay(20);
+  assert.strictEqual(sgUploadCalls, 0, '新加坡地域绝不可发送不支持模型的创建请求');
+  assert.match(tabRegion.node('create-status').textContent, /暂不支持当前地域/);
+  const bgSgBlocked = await dispatch2({
+    type: 'VOICE_CLONE_API',
+    regionId: 'ap-southeast-1',
+    workspaceId: 'ws-sg',
+    apiKey: 'sk-sg-test',
+    action: 'create_voice',
+    targetModel: 'cosyvoice-v2',
+    audio: 'data:audio/wav;base64,UklGRg=='
+  }, extSender);
+  assert.strictEqual(bgSgBlocked.ok, false, '后台代理也必须拦截新加坡地域不支持的 cosyvoice-v2');
+
+  // --- 9. 上传 61 秒 WAV、无法解码的录音和不可播放的试听字节 ---
+  const wav61 = makeVoiceSampleWav(61);
+  const wav61DataUrl = 'data:audio/wav;base64,' + wav61.toString('base64');
+
+  let upload61Calls = 0;
+  const bg9 = loadBackgroundSandbox({
+    grantedOrigins: [originA + '/*'],
+    fetch: async (url) => {
+      if (url.endsWith('/SpeechSynthesizer')) {
+        return Object.assign(new MockResponse('event:result\r\ndata:{"output":{"audio":{"data":"YmFk"}}}\r\n\r\nevent:result\r\ndata:{"output":{"finish_reason":"stop"}}'), {
+          headers: new Map([['content-type', 'text/event-stream; charset=utf-8']])
+        });
+      }
+      upload61Calls++;
+      return new MockResponse({ output: { voice_id: v1 } });
+    }
+  });
+  const dispatch9 = (msg, sender) => new Promise((resolve) => bg9.listeners.onMessage(msg, sender, resolve));
+  await dispatch9({
+    type: 'SET_VOICE_CLONE_CONFIG',
+    config: { regionId: 'cn-beijing', workspaceId: 'ws-alpha', apiKey: 'sk-a-9999', voices: [{ id: vCosy, status: 'OK', name: '待测音色', verified: false }] }
+  }, extSender);
+  const tab9 = mountTab(dispatch9, {
+    AudioContext: class {
+      async decodeAudioData() { throw new Error('EncodingError: Unable to decode audio data'); }
+      async close() {}
+    }
+  });
+  await delay(20);
+  tab9.node('file').files = [{ name: 'long61s.wav', size: wav61.length, _dataUrl: wav61DataUrl }];
+  tab9.node('authorized').checked = true;
+  tab9.node('authorized').dispatchEvent({ type: 'change' });
+  tab9.node('create').click();
+  await delay(25);
+  assert.strictEqual(upload61Calls, 0, '超过 60 秒的 WAV 必须在上传前拦截');
+  assert.match(tab9.node('create-status').textContent, /60 秒上限/);
+  const invalidRecording = Buffer.alloc(48, 1);
+  tab9.node('file').files = [{
+    name: 'broken.m4a',
+    size: invalidRecording.length,
+    _dataUrl: 'data:audio/mp4;base64,' + invalidRecording.toString('base64')
+  }];
+  tab9.node('file').dispatchEvent({ type: 'change' });
+  tab9.node('authorized').checked = true;
+  tab9.node('authorized').dispatchEvent({ type: 'change' });
+  tab9.node('create').click();
+  await delay(20);
+  assert.strictEqual(upload61Calls, 0, '浏览器无法读取录音时长时不得上传');
+  assert.match(tab9.node('create-status').textContent, /无法读取参考录音的时长/);
+
+  // 试听返回无法解码的字节：不得标记为已实测，不得解锁启用按钮
+  tab9.node('voice').value = vCosy;
+  tab9.node('voice').dispatchEvent({ type: 'change' });
+  tab9.node('text').value = 'Test broken bytes.';
+  tab9.node('text').dispatchEvent({ type: 'input' });
+  tab9.node('synthesize').click();
+  await delay(30);
+  assert.match(tab9.node('status').textContent, /无法解码播放|未标记为已实测/);
+  assert.strictEqual(tab9.node('use-synth').disabled, true, '不可播放试听绝不可解锁启用按钮');
+  assert.strictEqual(tab9.storage.getItem('voiceCloneVerified'), null, '不可播放试听绝不可写入 voiceCloneVerified');
+  const bg9After = await dispatch9({ type: 'GET_VOICE_CLONE_CONFIG' }, extSender);
+  assert.strictEqual(bg9After.readyVoices.some((x) => x.id === vCosy), false, '不可播放试听绝不可将音色同步为后台 readyVoices');
+
+  // 使用后台实际发出的通知，覆盖设置页之间的异步交错。
+  let releasePreview;
+  let providerVoices = [];
+  const sharedCache = createMemoryCaches();
+  const bgRecheck = loadBackgroundSandbox({
+    caches: sharedCache,
+    grantedOrigins: [originA + '/*'],
+    fetch: async (_url, opts) => {
+      const input = JSON.parse(opts.body).input;
+      if (input.action === 'list_voice') {
+        const start = input.page_index * input.page_size;
+        return new MockResponse({ output: { voice_list: providerVoices.slice(start, start + input.page_size) } });
+      }
+      if (input.action === 'delete_voice') {
+        providerVoices = providerVoices.filter(item => item.voice_id !== input.voice_id);
+        return new MockResponse({ output: {} });
+      }
+      await new Promise(resolve => { releasePreview = resolve; });
+      const data = 'data: {"output":{"audio":{"data":"AQIDBAUGBwg="},"finish_reason":"stop"}}\n\n';
+      return Object.assign(new MockResponse(data), { headers: new Map([['content-type', 'text/event-stream']]) });
+    }
+  });
+  const dispatchRecheck = (msg, sender = extSender) => new Promise(resolve => bgRecheck.listeners.onMessage(msg, sender, resolve));
+  const readRecheck = () => dispatchRecheck({ type: 'GET_VOICE_CLONE_CONFIG' });
+  const seedRecheck = (voices) => dispatchRecheck({
+    type: 'SET_VOICE_CLONE_CONFIG',
+    config: { regionId: 'cn-beijing', workspaceId: 'ws-alpha', apiKey: 'sk-local-fixture', voices }
+  });
+  const connectedTabs = [];
+  let notificationsEnabled = true;
+  bgRecheck.chromeMock.runtime.sendMessage = (msg, callback) => {
+    if (notificationsEnabled) {
+      for (const tab of connectedTabs) tab.broadcast(msg);
+    }
+    if (callback) callback();
+  };
+  const connectTab = (opts, dispatch = dispatchRecheck) => {
+    const tab = mountTab(dispatch, opts);
+    connectedTabs.push(tab);
+    return tab;
+  };
+  const voiceOptions = (tab) => tab.node('voice').querySelectorAll('option').filter(option => option.value);
+
+  // 后台配置未读完时锁定保存，收到清密后忽略迟到的旧配置响应。
+  await seedRecheck([{ id: v1, status: 'OK' }]);
+  const clearingTab = connectTab();
+  let releaseInitialRead;
+  let coldWrites = 0;
+  let firstRead = true;
+  const coldTab = connectTab({}, async (msg, sender) => {
+    if (msg.type === 'SET_VOICE_CLONE_CONFIG') coldWrites++;
+    const response = await dispatchRecheck(msg, sender);
+    if (msg.type === 'GET_VOICE_CLONE_CONFIG' && firstRead) {
+      firstRead = false;
+      await new Promise(resolve => { releaseInitialRead = resolve; });
+    }
+    return response;
+  });
+  await delay(0);
+  assert.strictEqual(typeof releaseInitialRead, 'function');
+  coldTab.node('workspace').value = 'ws-alpha';
+  coldTab.node('workspace').dispatchEvent({ type: 'input' });
+  coldTab.node('key').value = 'sk-local-fixture';
+  coldTab.node('key').dispatchEvent({ type: 'input' });
+  assert.strictEqual(coldTab.node('sync').disabled, true);
+  coldTab.node('sync').dispatchEvent({ type: 'click' });
+  clearingTab.node('clear-saved').click();
+  clearingTab.confirmModal();
+  await delay(0);
+  assert.strictEqual(coldTab.node('key').value, '', '初始化中的设置页也要丢弃已清除密钥的输入');
+  releaseInitialRead();
+  await delay(0);
+  assert.strictEqual(coldWrites, 0);
+  assert.strictEqual(coldTab.node('clear-saved').disabled, true, '迟到的旧响应不得恢复保存状态');
+  assert.strictEqual((await readRecheck()).hasKey, false);
+
+  // 即使页面暂未收到清除通知，等待权限期间发起的旧保存也要被后台版本校验拒绝。
+  await seedRecheck([{ id: v1, status: 'OK' }]);
+  let grantPermission;
+  const permissionTab = connectTab({ requestPermissions: () => new Promise(resolve => { grantPermission = resolve; }) });
+  await delay(0);
+  permissionTab.node('key').value = 'sk-local-fixture';
+  permissionTab.node('key').dispatchEvent({ type: 'input' });
+  permissionTab.node('sync').click();
+  assert.strictEqual(typeof grantPermission, 'function');
+  notificationsEnabled = false;
+  const beforeClear = await readRecheck();
+  await dispatchRecheck({ type: 'SET_VOICE_CLONE_CONFIG', config: { clearKey: true, expectedRevision: beforeClear.revision } });
+  notificationsEnabled = true;
+  grantPermission(true);
+  await delay(0);
+  assert.strictEqual((await readRecheck()).hasKey, false, '授权返回后不得采用清除后的版本提交旧密钥');
+
+  // 同空间的临时密钥与已保存密钥有各自的查询结果。
+  const original = await seedRecheck([{ id: v1, status: 'OK', name: '已保存音色' }]);
+  const temporaryTab = connectTab({
+    remember: false,
+    fetch: async () => new MockResponse({ output: { voice_list: [{ voice_id: v2, target_model: model, status: 'OK' }] } })
+  });
+  await delay(0);
+  temporaryTab.node('key').value = 'sk-temporary-fixture';
+  temporaryTab.node('key').dispatchEvent({ type: 'input' });
+  temporaryTab.node('refresh').click();
+  await delay(0);
+  const stored = await readRecheck();
+  assert.strictEqual(stored.revision, original.revision, '临时查询不得写后台');
+  assert.deepStrictEqual(Array.from(stored.voices, voice => voice.id), [v1]);
+  temporaryTab.broadcast({ type: 'VOICE_CLONE_CONFIG_CHANGED' });
+  await delay(0);
+  assert.deepStrictEqual(voiceOptions(temporaryTab).map(option => option.value), [v2], '后台广播不得替换临时列表');
+
+  // 已保存配置使用完整的云端列表，试听在途期间收到另一页的删除通知。
+  await seedRecheck([{ id: vCosy, status: 'OK', verified: false }, { id: v1, status: 'OK' }]);
+  providerVoices = [
+    { voice_id: vCosy, target_model: 'cosyvoice-v3-flash', status: 'OK' },
+    { voice_id: v1, target_model: model, status: 'OK' }
+  ];
+  const previewTab = connectTab({
+    AudioContext: class {
+      async decodeAudioData() { return { duration: 1 }; }
+      async close() {}
+    }
+  });
+  const deleteTab = connectTab();
+  await delay(0);
+  previewTab.node('refresh').click();
+  await delay(0);
+  previewTab.node('voice').value = vCosy;
+  previewTab.node('voice').dispatchEvent({ type: 'change' });
+  previewTab.node('text').value = 'Local preview fixture.';
+  previewTab.node('text').dispatchEvent({ type: 'input' });
+  previewTab.node('synthesize').click();
+  await delay(0);
+  assert.strictEqual(typeof releasePreview, 'function');
+  deleteTab.node('voice').value = vCosy;
+  deleteTab.node('delete').click();
+  deleteTab.confirmModal();
+  await delay(0);
+  assert.deepStrictEqual(voiceOptions(previewTab).map(option => option.value), [v1]);
+  releasePreview();
+  await delay(0);
+  const afterDeletion = await readRecheck();
+  assert.deepStrictEqual(Array.from(afterDeletion.voices, voice => voice.id), [v1]);
+  assert.strictEqual(previewTab.storage.getItem('voiceCloneVerified'), null, '删除后迟到的试听结果不得确认已实测');
+  const verification = await dispatchRecheck({
+    type: 'SET_VOICE_CLONE_CONFIG',
+    config: { regionId: 'cn-beijing', workspaceId: 'ws-alpha', requireSameTarget: true, expectedRevision: afterDeletion.revision, verifyVoiceId: vCosy }
+  });
+  assert.strictEqual(verification.code, 'VOICE_NOT_AVAILABLE', '即使版本一致也不能因试听新增已缺失的音色');
+
+  // 即使删除广播延迟未送达试听页，后台冲突/缺失也必须阻断本机写入 voiceCloneVerified。
+  await seedRecheck([{ id: vCosy, status: 'OK', verified: false }, { id: v1, status: 'OK' }]);
+  await delay(5);
+  providerVoices = [
+    { voice_id: vCosy, target_model: 'cosyvoice-v3-flash', status: 'OK' },
+    { voice_id: v1, target_model: model, status: 'OK' }
+  ];
+  previewTab.node('refresh').click();
+  await delay(0);
+  previewTab.node('voice').value = vCosy;
+  previewTab.node('voice').dispatchEvent({ type: 'change' });
+  releasePreview = null;
+  previewTab.node('synthesize').click();
+  await delay(0);
+  assert.strictEqual(typeof releasePreview, 'function');
+  notificationsEnabled = false;
+  deleteTab.node('voice').value = vCosy;
+  deleteTab.node('delete').click();
+  deleteTab.confirmModal();
+  await delay(0);
+  notificationsEnabled = true;
+  releasePreview();
+  await delay(0);
+  assert.strictEqual(previewTab.storage.getItem('voiceCloneVerified'), null, '无广播到达时删除后迟到的试听也不得写入本机已实测');
+  assert.deepStrictEqual(Array.from((await readRecheck()).voices, voice => voice.id), [v1]);
+
+  const remainingCosy = 'cosyvoice-v3-flash-readaloud-stillpresent';
+  providerVoices.push({ voice_id: remainingCosy, target_model: 'cosyvoice-v3-flash', status: 'OK' });
+  await seedRecheck([{ id: remainingCosy, status: 'OK', name: '保留的个人名称' }, { id: v1, status: 'OK' }]);
+  await delay(5);
+  previewTab.node('refresh').click();
+  await delay(0);
+  previewTab.node('voice').value = remainingCosy;
+  previewTab.node('voice').dispatchEvent({ type: 'change' });
+  releasePreview = null;
+  previewTab.node('synthesize').click();
+  await delay(0);
+  assert.strictEqual(typeof releasePreview, 'function');
+  releasePreview();
+  await delay(0);
+  const confirmedVoice = (await readRecheck()).voices.find(voice => voice.id === remainingCosy);
+  assert.strictEqual(confirmedVoice.verified, true, '正常完成的试听仍可更新现有音色');
+  assert.strictEqual(confirmedVoice.name, '保留的个人名称', '试听确认不得覆盖音色名称');
+  assert.strictEqual(previewTab.node('result').hidden, false);
+
+  // 51 条仍留在刷新页，缓存和重启后均说明 50 条上限。
+  providerVoices = voices51;
+  const fullTab = connectTab();
+  await delay(0);
+  fullTab.node('sync').click();
+  await delay(0);
+  assert.strictEqual(voiceOptions(fullTab).length, 51, '后台自己的广播也不得截断当前列表');
+  assert.match(fullTab.node('sync-status').textContent, /51.*50/);
+  const restarted = loadBackgroundSandbox({ caches: sharedCache, grantedOrigins: [originA + '/*'] });
+  const reopenedTab = mountTab((msg, sender) => new Promise(resolve => restarted.listeners.onMessage(msg, sender, resolve)));
+  await delay(0);
+  assert.strictEqual(voiceOptions(reopenedTab).length, 50);
+  assert.match(reopenedTab.node('sync-status').textContent, /51.*50.*刷新音色/);
+
+  const outside = 'cosyvoice-v3-flash-readaloud-outside';
+  providerVoices = [...voices51.slice(0, 50), { voice_id: outside, target_model: 'cosyvoice-v3-flash', status: 'OK' }];
+  const previousActive = voices51[49].voice_id;
+  await dispatchRecheck({ type: 'SET_VOICE_CLONE_CONFIG', config: { activeVoiceId: previousActive } });
+  await delay(0);
+  previewTab.node('refresh').click();
+  await delay(0);
+  assert.ok(voiceOptions(previewTab).some(option => option.value === outside));
+  assert.ok(!(await readRecheck()).voices.some(v => v.id === outside));
+  previewTab.node('voice').value = outside;
+  previewTab.node('voice').dispatchEvent({ type: 'change' });
+  releasePreview = null;
+  previewTab.node('synthesize').click();
+  await delay(0);
+  assert.strictEqual(typeof releasePreview, 'function');
+  releasePreview();
+  await delay(0);
+  const afterPreview = await readRecheck();
+  assert.ok(afterPreview.readyVoices.some(v => v.id === outside));
+  assert.strictEqual(afterPreview.activeVoiceId, previousActive);
+  assert.strictEqual(afterPreview.totalVoiceCount, 51);
+  assert.strictEqual(afterPreview.voices.length, 50);
+  previewTab.node('use-synth').click();
+  await delay(0);
+  const afterActivate = await readRecheck();
+  assert.strictEqual(afterActivate.activeVoiceId, outside);
+  assert.strictEqual(afterActivate.totalVoiceCount, 51);
+});
+
+test('96.v360_27_issues_and_clone_noretry: 审计修复、全托管低分重试择优提交与非全托管克隆低分暂停', async () => {
+  const cloneModel = 'qwen-audio-3.1-tts-flash';
+  const vClone = cloneModel + '-readaloud-z96';
+  const vOther = cloneModel + '-readaloud-other';
+  const originAlpha = 'https://ws-alpha.cn-beijing.maas.aliyuncs.com';
+  const extSender = { id: 'ext-test-id', url: 'chrome-extension://ext-test-id/ai-settings.html', origin: 'chrome-extension://ext-test-id' };
+  const webSender = { id: 'ext-test-id', tab: { id: 96, url: 'https://ucontent.unipus.cn/_utalk2_default/pc.html#/course' }, url: 'https://ucontent.unipus.cn/_utalk2_default/pc.html#/course', frameId: 0 };
+
+  const mountAudioMocks = (sb, decodeFn) => {
+    sb.win.AudioContext = class {
+      async decodeAudioData(ab) {
+        if (typeof decodeFn === 'function') return decodeFn(ab);
+        return { duration: 1.2, numberOfChannels: 1, sampleRate: 16000, getChannelData: () => new Float32Array(2400) };
+      }
+      async close() {}
+    };
+    sb.win.OfflineAudioContext = class {
+      constructor(_c, l) { this._len = Math.max(1, l || 2400); }
+      createBufferSource() { return { playbackRate: { value: 1 }, connect: () => {}, start: () => {} }; }
+      get destination() { return {}; }
+      async startRendering() { return { getChannelData: () => new Float32Array(this._len) }; }
+    };
+  };
+
+  // --- A. 克隆音色免自动重做与低分暂停提交 + #2 + #3 + #4/#5/#13 + #6 + #9/#10 + #12 ---
+  let cloneCfgState = {
+    ok: true,
+    configured: true,
+    hasKey: true,
+    hostGranted: true,
+    regionId: 'cn-beijing',
+    workspaceId: 'ws-alpha',
+    keyMask: 'sk-a****9696',
+    revision: 1,
+    activeVoiceId: vClone,
+    voices: [{ id: vClone, status: 'OK', name: '个人克隆96', targetModel: cloneModel, verified: true }]
+  };
+  let clearCloneShouldFail = false;
+  let clearCloneCalls = 0;
+  let ttsCalls = 0;
+  let nextTtsPayload = 'RIFF_VALID_AUDIO_96';
+  let aiCfgRevision = 1;
+  let aiCfgResp = {
+    ok: true,
+    configured: true,
+    hostGranted: true,
+    model: 'gpt-4o-mini',
+    originPattern: 'https://api.openai.com/*',
+    exactOrigin: 'https://api.openai.com',
+    serviceSig: 'svc:' + '9'.repeat(64),
+    configStamp: 'v1',
+    revision: 1
+  };
+  let pendingCloneGetResolve = null;
+  let pendingAiGetResolve = null;
+  let synthEvalSeq = [82];
+  let synthEvalIdx = 0;
+  let qiniuFailFromCall = Infinity;
+  let qiniuUploadCalls = 0;
+  let upSeq = 0;
+  let userstate = { p_1: { c_1: {} } };
+  let answerList = {};
+  const spkAiRequests = [];
+  const reactProps = {
+    get userstate() { return userstate; },
+    courseSummaryActions: { setUserAnswer: (idx, obj) => { answerList[idx] = plain(obj); } },
+    userstateActions: { saveData: (n) => { if (n) userstate = plain(n); } }
+  };
+
+  const sbA = loadContentSandbox({
+    fastTimers: true,
+    hash: '#/course-v1:org+demo_96+2026_01/courseware/u9/u9g1/u9g2/u9g3/p_1',
+    fetch: async (url, init) => {
+      const u = String(url);
+      if (u.includes('/course/api/v3/clio/sig')) return new MockResponse({ timestamp: '1700000960', sig: 'sig-96' }, { status: 200 });
+      if (u.includes('/media/user_resource/cms/token')) {
+        upSeq++;
+        return new MockResponse({
+          upToken: 'utok-96',
+          fileKey: 'u9g3/q' + upSeq + '.wav',
+          domain: 'https://cdn.example.com',
+          zone: 'z0'
+        }, { status: 200 });
+      }
+      if (u.includes('upload.qiniup.com')) {
+        qiniuUploadCalls++;
+        if (qiniuUploadCalls >= qiniuFailFromCall) {
+          return new MockResponse({ error: 'mock qiniu fail' }, { status: 500 });
+        }
+        return new MockResponse({ ok: true }, { status: 200 });
+      }
+      return new MockResponse({}, { status: 404 });
+    },
+    onRuntimeMessage: async (msg) => {
+      if (msg.type === 'GET_ONBOARD_STATE') return { ok: true, ack: true, guide: true };
+      if (msg.type === 'GET_AI_CONFIG') {
+        if (pendingAiGetResolve) {
+          const hook = pendingAiGetResolve;
+          pendingAiGetResolve = null;
+          return await new Promise((resolve) => hook(resolve));
+        }
+        return Object.assign({}, aiCfgResp);
+      }
+      if (msg.type === 'GET_VOICE_CLONE_CONFIG') {
+        if (pendingCloneGetResolve) {
+          const hook = pendingCloneGetResolve;
+          pendingCloneGetResolve = null;
+          return await new Promise((resolve) => hook(resolve));
+        }
+        return Object.assign({}, cloneCfgState, { voices: cloneCfgState.voices.slice() });
+      }
+      if (msg.type === 'CLEAR_VOICE_CLONE_ACTIVE') {
+        clearCloneCalls++;
+        if (clearCloneShouldFail) return { ok: false, err: '写盘失败' };
+        cloneCfgState = Object.assign({}, cloneCfgState, { activeVoiceId: '' });
+        return { ok: true, activeVoiceId: '' };
+      }
+      if (msg.type === 'TTS') {
+        ttsCalls++;
+        return { ok: true, b64: Buffer.from(nextTtsPayload + '_' + ttsCalls).toString('base64') };
+      }
+      if (msg.type === 'AI_CHAT') {
+        spkAiRequests.push(msg.payload || {});
+        if (msg.payload && msg.payload.pronunciationRewriteHint) {
+          return {
+            ok: true,
+            structured: { answer: 'Simple clear rewritten sentence.' }
+          };
+        }
+        return {
+          ok: true,
+          structured: { ideas: ['idea 1'], answer: 'Practice spoken English clearly.' }
+        };
+      }
+      if (msg.type === 'CDP_ATTACH' || msg.type === 'CDP_DETACH') return { ok: true };
+      if (msg.type === 'CDP_SCREENSHOT') return { ok: true, dataUrl: 'data:image/jpeg;base64,QUJD' };
+      if (msg.type === 'EVAL') return { ok: true, value: String(vm.runInContext(msg.expr, sbA.ctx)) };
+      return { ok: true };
+    }
+  });
+
+  try {
+    const { h, doc, win, localStore, api, runtimeCalls, emitRuntimeMessage } = sbA;
+    const approveClone = () => api.cloneApprovalForClick({ isTrusted: true });
+    const cloneStart = () => ({ cloneApproval: approveClone() });
+    doc.cookie = 'csrftoken=csrf-96';
+    localStore.setItem('userInfo', JSON.stringify({ userId: 'stu_96', open_id: '96969696969696969696969696969696' }));
+    localStore.setItem('unipusHelperVoice', 'en-GB-SoniaNeural');
+    localStore.setItem('unipusHelperRetryMin', '90');
+    localStore.setItem('unipusHelperRetryMaxCount', '1');
+    mountAudioMocks(sbA, (ab) => {
+      const txt = new TextDecoder().decode(new Uint8Array(ab));
+      if (txt.includes('CORRUPT_AUDIO')) throw new Error('EncodingError: corrupt audio');
+      return { duration: 1.3, numberOfChannels: 1, sampleRate: 16000, getChannelData: () => new Float32Array(2400) };
+    });
+    sbA.ctx.WebSocket = class {
+      constructor() {
+        this.readyState = 1;
+        setTimeout(() => { if (this.onopen) this.onopen(); }, 0);
+      }
+      send(data) {
+        if (typeof data === 'string' && data.includes('"stop"')) {
+          const sc = synthEvalSeq[Math.min(synthEvalIdx, synthEvalSeq.length - 1)];
+          synthEvalIdx++;
+          setTimeout(() => {
+            if (this.onmessage) {
+              this.onmessage({
+                data: JSON.stringify({
+                  code: 0,
+                  finalResult: {
+                    url: '',
+                    result: { total: sc, accuracy: sc, fluency: sc, completeness: 100, details: [{ word: 'obfuscate', score: 45 }] }
+                  }
+                })
+              });
+            }
+          }, 0);
+        }
+      }
+      close() {}
+    };
+
+    const ol = h('ol', { class: 'sentencesToRead--wrapper-1rriJ' }, [
+      h('li', { class: 'sentencesToRead--item-MA7ZO' }, [
+        h('div', { class: 'sentencesToRead--html-view-class', text: '1. Steady progress matters every single day.' }),
+        h('div', { class: 'sentencesToRead--record-pos-q4YSV' }, [
+          h('svg', { class: 'sentencesToRead--record-circle-player-1ADLj' }),
+          h('svg', { class: 'sentencesToRead--record-circle-player-right-1w7mq' })
+        ])
+      ])
+    ]);
+    ol['__reactInternalInstance$r'] = {
+      _currentElement: { _owner: { _instance: { props: reactProps }, _currentElement: { _owner: null } } }
+    };
+    let subClicks = 0;
+    let subBtn = null;
+    let submittedAnswer = null;
+    const mountSubBtn = (score = 82) => {
+      const staleBanner = doc.querySelector('.banner-96');
+      if (staleBanner) staleBanner.remove();
+      if (subBtn && subBtn.parentNode) subBtn.parentNode.removeChild(subBtn);
+      subBtn = h('button', { type: 'button', text: '提 交', rect: { left: 200, top: 420, width: 80, height: 32 } });
+      subBtn.addEventListener('click', () => {
+        subClicks++;
+        submittedAnswer = plain(answerList[0]);
+        subBtn.remove();
+        const oldB = doc.querySelector('.banner-96');
+        if (oldB) oldB.remove();
+        doc.body.appendChild(h('div', { class: 'banner-96', text: '本次得分：' + score + '分' }));
+      });
+      doc.body.appendChild(subBtn);
+    };
+    doc.body.appendChild(ol);
+    mountSubBtn();
+
+    await api.boot();
+    await api.refreshVoiceCloneState(true);
+    api.setWorkMode('basic');
+    api.setAutoNext(false);
+
+    // 克隆音色豁免低分重做断言
+    assert.strictEqual(api.voiceGet(), vClone);
+    assert.strictEqual(api.effectiveSpeakingRetryMin(), 0, '克隆音色下 effectiveSpeakingRetryMin 必须为 0');
+    assert.strictEqual(api.effectiveSpeakingRetryMin('en-GB-SoniaNeural'), 90, '切回 Edge 音色时必须恢复 retryMinGet=90');
+    assert.match(api.uiVoiceCloneHint.textContent, /跳过低分重做/, '克隆音色提示文案应明示跳过低分重做防重复计费');
+
+    // 克隆音色评到 82 分时保留作答与缓存，阈值为 90 的两次运行都暂停提交。
+    const okCloneRun1 = await api.runSynthApi(cloneStart());
+    assert.strictEqual(okCloneRun1, false, '克隆音色 82 分低于 90 时必须暂停提交');
+    assert.strictEqual(ttsCalls, 1, '克隆音色低分不得触发重评 TTS');
+    assert.strictEqual(subClicks, 0, '均分未达阈值不得点击提交');
+    assert.strictEqual(userstate.p_1.c_1[0].score, 82, '暂停时保留网页中的待交作答');
+    assert.match(api.getStepText(), /均分低于阈值.*暂停提交.*82/, api.uiMsg.textContent);
+    api.startContinuousRunSession(approveClone());
+    const okCloneRun2 = await api.runSynthApi();
+    assert.strictEqual(okCloneRun2, false, '非全托管复用克隆低分缓存时仍须暂停提交');
+    assert.strictEqual(ttsCalls, 1, '复用已评的克隆音色结果不得再次调用 TTS');
+    assert.strictEqual(subClicks, 0);
+    assert.strictEqual(api.continuousRunActive, false, '均分不达标须停止连续作答');
+
+    // 降低阈值后，已有评测结果达标，可复用并提交。
+    localStore.setItem('unipusHelperRetryMin', '80');
+    assert.strictEqual(await api.runSynthApi(cloneStart()), true, '克隆音色的已有评测达标后可提交');
+    assert.strictEqual(ttsCalls, 1, '提交已有达标缓存无需额外合成');
+    assert.strictEqual(subClicks, 1);
+    localStore.setItem('unipusHelperRetryMin', '90');
+    mountSubBtn();
+
+    // 自由口语克隆音色得 81 分时，暂停提交并保留初评，不自动改写或重合成。
+    const ttsBeforeOpen = ttsCalls;
+    synthEvalSeq = [81, 95];
+    synthEvalIdx = 0;
+    const indiv = h('div', { class: 'individual-presentation--wrapper' }, [
+      h('div', { class: 'individual-presentation--text', text: 'Describe your favorite study habit.' }),
+      h('div', { class: 'record-circle-player' })
+    ]);
+    indiv['__reactInternalInstance$r'] = {
+      _currentElement: { _owner: { _instance: { props: reactProps }, _currentElement: { _owner: null } } }
+    };
+    const openWrap = h('div', { class: 'pclayout--main', rect: { left: 0, top: 0, width: 800, height: 600 } }, [indiv]);
+    ol.remove();
+    doc.body.appendChild(openWrap);
+    api.setWorkMode('ai');
+    const resOpen = await api.applySpeakingOpenToPage('Obfuscate jargon hurts clear speaking.', true, cloneStart());
+    assert.strictEqual(resOpen, false, '自由口语克隆音色低分时必须暂停提交');
+    assert.match(api.getStepText(), /低分暂停提交.*81/);
+    assert.strictEqual(subClicks, 1, '自由口语均分低于阈值不得尝试提交');
+    assert.strictEqual(ttsCalls - ttsBeforeOpen, 1, 'speaking_open 使用克隆音色低分不得触发重评或改写再合成');
+    assert.strictEqual(spkAiRequests.filter((r) => r && r.pronunciationRewriteHint).length, 0, '克隆音色不得发送易读词改写请求');
+
+    subBtn.remove();
+    synthEvalIdx = 0;
+    const savedBeforeNoSubmit = plain({ userstate, answerList });
+    assert.strictEqual(await api.applySpeakingOpenToPage('Read this practice script clearly.', true, cloneStart()), false);
+    assert.match(api.getStepText(), /低分暂停提交.*81/, '无交卷按钮的口语低分页不可标记完成并接着连做');
+    assert.deepStrictEqual(plain({ userstate, answerList }), savedBeforeNoSubmit, '低分时必须在可能触发即时保存的写入前暂停');
+
+    const pageIndicator = h('div', { class: 'pclayout--step-fDVTV', text: '1/2' });
+    doc.body.appendChild(pageIndicator);
+    synthEvalIdx = 0;
+    assert.strictEqual(await api.applySpeakingOpenToPage('Mixed exercise first page recording.', false, cloneStart()), true);
+    openWrap.remove();
+    pageIndicator.textContent = '2/2';
+    const firstPageHash = win.location.hash;
+    win.location.hash = firstPageHash.replace(/p_1$/, 'p_2');
+    mountSubBtn();
+    assert.strictEqual(await api.submitAiPage(subBtn, 'generic_exercise', { skipPrevMultiPageCheck: true }), false);
+    assert.match(api.getStepText(), /口语均分 81\.0 分低于阈值 90 分.*暂停提交/, '混合题型末页也要检查已填入的克隆口语分数');
+    assert.strictEqual(subClicks, 1, '前页克隆口语不达阈值，末页不得绕过均分检查');
+    win.location.hash = firstPageHash;
+    pageIndicator.remove();
+    doc.body.appendChild(ol);
+    api.setWorkMode('basic');
+
+    // #6 可信点击校验（克隆音色下 uiBtn / 重测此题 / 仅合成写入本页 拒绝 isTrusted:false）
+    const ttsBeforeUntrusted = ttsCalls;
+    api.uiBtn.dispatchEvent({ type: 'click', isTrusted: false });
+    await delay(10);
+    assert.strictEqual(ttsCalls, ttsBeforeUntrusted, '克隆音色下 uiBtn 假点击不得触发付费合成');
+    const dot0 = api.uiBox._shadow.querySelector('.uh-sc');
+    assert.ok(dot0, '运行后面板应生成题目小点');
+    dot0.click();
+    const retestBtnEl = api.uiBox._shadow.querySelectorAll('button').find((b) => b.textContent === '重测此题');
+    assert.ok(retestBtnEl, '点击题点应渲染重测此题按钮');
+    assert.strictEqual(retestBtnEl.disabled, false, '免录音模式下重测此题按钮应处于可用状态');
+    retestBtnEl.dispatchEvent({ type: 'click', isTrusted: false });
+    await delay(10);
+    assert.strictEqual(ttsCalls, ttsBeforeUntrusted, '克隆音色下重测此题假点击不得触发付费合成');
+    ol.remove();
+    doc.body.appendChild(openWrap);
+    api.setWorkMode('ai');
+    api.renderAiResult(
+      api.uiAiBody,
+      'speaking_open',
+      { structured: { ideas: ['idea 1'], answer: 'Speak naturally every day.' } },
+      null
+    );
+    const applyBtnEl = api.uiAiBody.querySelectorAll('button').find((b) => b.textContent === '仅合成写入本页');
+    assert.ok(applyBtnEl, 'speaking_open 结果卡片应渲染仅合成写入本页按钮');
+    applyBtnEl.dispatchEvent({ type: 'click', isTrusted: false });
+    await delay(10);
+    assert.strictEqual(ttsCalls, ttsBeforeUntrusted, '克隆音色下仅合成写入本页假点击不得触发付费合成');
+    openWrap.remove();
+    doc.body.appendChild(ol);
+    api.setWorkMode('basic');
+
+    // #5 手动切回免费音色失败回滚
+    clearCloneShouldFail = true;
+    api.uiVoice.value = 'en-GB-SoniaNeural';
+    api.uiVoice.dispatchEvent({ type: 'change' });
+    await delay(20);
+    assert.strictEqual(api.uiVoice.value, vClone, '后台停用克隆音色失败时 uiVoice 必须回滚');
+    assert.strictEqual(api.voiceGet(), vClone, '后台停用克隆音色失败时本地选中值必须回滚');
+    assert.match(api.uiMsg.textContent, /失败|写盘失败/, '后台停用失败时侧栏必须向用户报错');
+    clearCloneShouldFail = false;
+
+    // #9 & #10 大小写敏感键 & 损坏音频解码失败驱逐
+    const soniaProf = { voice: 'en-GB-SoniaNeural', rate: '+0%', pitch: '+0Hz' };
+    assert.notStrictEqual(
+      api.ttsCacheKey('Say US.', 'en-GB-SoniaNeural', '+0%', '+0Hz'),
+      api.ttsCacheKey('Say us.', 'en-GB-SoniaNeural', '+0%', '+0Hz'),
+      'ttsCacheKey 必须区分大小写'
+    );
+    assert.notStrictEqual(
+      api.qSignature('Say US.', 'synthapi', soniaProf),
+      api.qSignature('Say us.', 'synthapi', soniaProf),
+      'qSignature 必须区分大小写'
+    );
+
+    // #4 & #13 通过 UI 清理数据按钮与确认弹窗清空克隆启用态与克隆音频缓存
+    assert.ok(api.ttsAudioCacheSize() > 0, '清理前应存在已缓存的克隆音频');
+    const resetBtn = api.uiBox._shadow.querySelector('.uh-reset-data-btn');
+    assert.ok(resetBtn, '面板中应存在清理数据按钮');
+    resetBtn.click();
+    const clearDlg = api.uiBox._shadow.querySelector('#uh-clear-data-modal');
+    assert.ok(clearDlg && clearDlg.open, '点击清理数据应打开二次确认弹窗');
+    clearDlg.close('confirm');
+    await delay(20);
+    assert.ok(clearCloneCalls >= 1, '清理数据时必须通知后台 CLEAR_VOICE_CLONE_ACTIVE');
+    assert.strictEqual(api.voiceGet(), 'en-GB-SoniaNeural', '清理数据后本地音色应切回免费 Sonia');
+    assert.strictEqual(api.voiceCloneState.activeVoiceId, '', '清理数据后 voiceCloneState.activeVoiceId 必须清空');
+    assert.strictEqual(api.ttsAudioCacheSize(), 0, '清理数据后克隆音频内存缓存必须全部驱逐');
+
+    // #10 corrupted audio eviction on fresh question
+    const ttsBeforeCorrupt = ttsCalls;
+    nextTtsPayload = 'CORRUPT_AUDIO_BYTES';
+    let corruptThrew = false;
+    try {
+      await api.synthAndDecodeQuestion('Corrupt Check.', soniaProf, 0, false);
+    } catch (_) {
+      corruptThrew = true;
+    }
+    assert.strictEqual(corruptThrew, true, '损坏音频解码失败时 synthAndDecodeQuestion 必须抛错');
+    assert.strictEqual(ttsCalls, ttsBeforeCorrupt + 1);
+    assert.strictEqual(api.ttsAudioCacheSize(), 0, '解码失败的损坏音频不得留在 ttsAudioCache 中');
+    nextTtsPayload = 'RIFF_VALID_AUDIO_96';
+    const okDecoded = await api.synthAndDecodeQuestion('Corrupt Check.', soniaProf, 0, false);
+    assert.ok(okDecoded, '重新请求有效音频应解码成功');
+    assert.strictEqual(ttsCalls, ttsBeforeCorrupt + 2, '损坏音频被驱逐后重试必须重新请求 TTS');
+    assert.strictEqual(api.ttsAudioCacheSize(), 1, '有效音频解码成功后才写入 ttsAudioCache');
+
+    // #3 单题重测不污染其他题音色签名
+    const sigQ0Sonia = api.qSignature('Question Zero.', 'synthapi', soniaProf);
+    const sigQ1Sonia = api.qSignature('Question One.', 'synthapi', soniaProf);
+    const q1Li = h('li', { class: 'sentencesToRead--item-MA7ZO' }, [
+      h('div', { class: 'sentencesToRead--html-view-class', text: '2. Question One.' }),
+      h('div', { class: 'sentencesToRead--record-pos-q4YSV' }, [
+        h('svg', { class: 'sentencesToRead--record-circle-player-1ADLj' }),
+        h('svg', { class: 'sentencesToRead--record-circle-player-right-1w7mq' })
+      ])
+    ]);
+    ol.firstChild.querySelector('.sentencesToRead--html-view-class').textContent = '1. Question Zero.';
+    ol.appendChild(q1Li);
+    api.writeQCacheItem('synthapi', 0, sigQ0Sonia, { total: 85, accuracy: 85, fluency: 85, completeness: 100, details: [] }, 'https://cdn.example.com/u9g3/old0.wav');
+    api.writeQCacheItem('synthapi', 1, sigQ1Sonia, { total: 92, accuracy: 92, fluency: 92, completeness: 100, details: [] }, 'https://cdn.example.com/u9g3/old1.wav');
+    cloneCfgState.activeVoiceId = vClone;
+    await api.refreshVoiceCloneState(true);
+    synthEvalSeq = [94];
+    synthEvalIdx = 0;
+    await api.retestSingleQuestion(0, approveClone());
+    const cacheAfterRetest = api.readQCache('synthapi');
+    assert.ok(cacheAfterRetest['0'].sig.includes(vClone), '重测第 0 题后第 0 题签名应更新为新音色');
+    assert.strictEqual(cacheAfterRetest['1'].sig, sigQ1Sonia, '单题重测绝不可改写未重测第 1 题的音色签名');
+
+    // #2 Edge 音色低分重评得高分但二次上传失败 -> 不得新分配旧音
+    q1Li.remove();
+    cloneCfgState.activeVoiceId = '';
+    await api.refreshVoiceCloneState(true);
+    api.voiceSet('en-GB-SoniaNeural');
+    sbA.sessionStore.clear();
+    userstate = { p_1: { c_1: {} } };
+    answerList = {};
+    synthEvalSeq = [80, 96];
+    synthEvalIdx = 0;
+    const seqBeforeUploadFail = upSeq;
+    qiniuFailFromCall = qiniuUploadCalls + 2; // 第 1 次成功，第 2 次(含内部重传)全 500
+    mountSubBtn();
+    await api.runSynthApi();
+    assert.strictEqual(userstate.p_1.c_1[0].score, 80, '重评音频上传失败时绝不可保留新分数 96 配旧音频');
+    assert.strictEqual(
+      userstate.p_1.c_1[0].audioUrl,
+      'https://cdn.example.com/u9g3/q' + (seqBeforeUploadFail + 1) + '.wav',
+      '保留初评 80 分必须严格对应初评成功上传的音频地址'
+    );
+    qiniuFailFromCall = Infinity;
+
+    // 全托管按次数上限停止重评，提交免费或克隆音色的最高分及对应音频。
+    api.setWorkMode('ai');
+    api.setAiActionMode('auto');
+    localStore.setItem('unipusHelperRetryMin', '90');
+    localStore.setItem('unipusHelperRetryMaxCount', '2');
+    for (const useClone of [false, true]) {
+      cloneCfgState = Object.assign({}, cloneCfgState, { activeVoiceId: useClone ? vClone : '' });
+      await api.refreshVoiceCloneState(true);
+      assert.strictEqual(api.voiceGet(), useClone ? vClone : 'en-GB-SoniaNeural');
+      for (const kind of ['speaking_record', 'speaking_open']) {
+        const scenario = (useClone ? '克隆音色 ' : '免费音色 ') + kind;
+        const script = kind === 'speaking_record'
+          ? (useClone ? 'Regular reading helps people learn.' : 'Speaking slowly helps students learn.')
+          : (useClone ? 'I enjoy talking about books every day.' : 'Reading together helps me share ideas.');
+        sbA.sessionStore.clear();
+        userstate = { p_1: { c_1: {} } };
+        answerList = {};
+        submittedAnswer = null;
+        synthEvalSeq = [82, 87, 83];
+        synthEvalIdx = 0;
+        const firstUploadIndex = upSeq;
+        const priorClicks = subClicks;
+        const firstRuntimeCall = runtimeCalls.length;
+        const previousRewrites = spkAiRequests.filter((req) => req.pronunciationRewriteHint).length;
+        mountSubBtn(87);
+        ol.firstChild.querySelector('.sentencesToRead--html-view-class').textContent = '1. ' + script;
+        if (kind === 'speaking_open') {
+          ol.remove();
+          doc.body.appendChild(openWrap);
+        }
+        const ok = kind === 'speaking_record'
+          ? await api.runSynthApi(cloneStart())
+          : await api.applySpeakingOpenToPage(script, true, cloneStart());
+        assert.strictEqual(ok, true, scenario + ' 全托管达到重评上限后应提交：' + api.getStepText());
+        assert.strictEqual(synthEvalIdx, 3, scenario + ' 只能初评一次、重评两次');
+        assert.strictEqual(spkAiRequests.filter((req) => req.pronunciationRewriteHint).length, previousRewrites, scenario + ' 不得额外改写口语稿');
+        if (useClone) {
+          const voices = runtimeCalls.slice(firstRuntimeCall).filter((msg) => msg.type === 'TTS').map((msg) => msg.voice);
+          assert.deepStrictEqual(voices, [vClone, vClone, vClone], scenario + ' 每次评测使用同一个克隆音色');
+        }
+        assert.strictEqual(subClicks, priorClicks + 1, scenario + ' 只应点击一次提交');
+        assert.ok(submittedAnswer && submittedAnswer.specific_scores, scenario + ' 点击提交时必须存在待交作答和评分');
+        assert.strictEqual(submittedAnswer.specific_scores.total, 0.87, scenario + ' 应提交三次评测中的最高分');
+        assert.strictEqual(submittedAnswer.recordUrl, 'https://cdn.example.com/u9g3/q' + (firstUploadIndex + 2) + '.wav', scenario + ' 最高分必须对应第一次重评的音频');
+        if (kind === 'speaking_open') {
+          openWrap.remove();
+          doc.body.appendChild(ol);
+        }
+      }
+    }
+    cloneCfgState = Object.assign({}, cloneCfgState, { activeVoiceId: '' });
+    await api.refreshVoiceCloneState(true);
+    api.setAiActionMode('smart');
+    api.setWorkMode('basic');
+
+    const receiptCallsBefore = runtimeCalls.filter((m) => m.type === 'GET_SUBMIT_RECEIPT' && m.includeSaves).length;
+    const draftKey = 'course-v1:org+demo_96+2026_01-stu_96-userstate.u9g3';
+    localStore.setItem(draftKey, JSON.stringify({ p_1: { c_1: {} } }));
+    localStore.removeItem('unipusHelperLastSubmitMap');
+    doc.querySelector('.banner-96')?.remove();
+    subBtn?.remove();
+    ol.remove();
+    doc.body.appendChild(openWrap);
+    userstate = { p_1: { c_1: {} } };
+    answerList = {};
+    synthEvalSeq = [94];
+    synthEvalIdx = 0;
+    assert.strictEqual(await api.applySpeakingOpenToPage('This draft needs the platform save receipt.', true), false);
+    assert.ok(answerList[0]?.recordUrl, '模拟页面确实已写入口语作答');
+    assert.ok(runtimeCalls.filter((m) => m.type === 'GET_SUBMIT_RECEIPT' && m.includeSaves).length > receiptCallsBefore);
+    assert.strictEqual(localStore.getItem('unipusHelperLastSubmitMap'), null, '本地草稿不能记录为已提交');
+    assert.match(api.getStepText(), /待核对/);
+    openWrap.remove();
+    doc.body.appendChild(ol);
+
+    // #12 并发刷新收到变更广播触发尾随刷新
+    await api.refreshVoiceCloneState(true);
+    let holdCloneResolve = null;
+    const cloneRequestStarted = new Promise(resolve => {
+      pendingCloneGetResolve = (fn) => { holdCloneResolve = fn; resolve(); };
+    });
+    let cloneReqDone = false;
+    const r1 = api.refreshVoiceCloneState(true).then(() => { cloneReqDone = true; });
+    await cloneRequestStarted;
+    assert.strictEqual(cloneReqDone, false);
+    // 在途期间更新后台配置并派发广播
+    cloneCfgState = Object.assign({}, cloneCfgState, { activeVoiceId: vClone, revision: 9 });
+    emitRuntimeMessage({ type: 'VOICE_CLONE_CONFIG_CHANGED' }, { id: 'ext-test-id' });
+    pendingCloneGetResolve = null; // 让第 2 次尾随请求直接取最新 cloneCfgState
+    if (holdCloneResolve) {
+      holdCloneResolve({ ok: true, configured: true, hasKey: true, hostGranted: true, regionId: 'cn-beijing', workspaceId: 'ws-alpha', revision: 1, activeVoiceId: '', voices: [{ id: vClone, status: 'OK' }] });
+    }
+    await r1;
+    await delay(15);
+    assert.strictEqual(api.voiceCloneState.activeVoiceId, vClone, '在途刷新期间收到广播必须自动补跑尾随刷新并收敛到最新激活态');
+
+    let holdAiResolve = null;
+    pendingAiGetResolve = (fn) => { holdAiResolve = fn; };
+    const aiR1 = api.refreshAiConfigState(true);
+    await delay(5);
+    aiCfgRevision = 2;
+    aiCfgResp = Object.assign({}, aiCfgResp, { model: 'gpt-4.1-mini', revision: 2 });
+    emitRuntimeMessage({ type: 'AI_CONFIG_CHANGED' }, { id: 'ext-test-id' });
+    pendingAiGetResolve = null;
+    if (holdAiResolve) {
+      holdAiResolve(Object.assign({}, aiCfgResp, { model: 'gpt-4o-mini', revision: 1 }));
+    }
+    await aiR1;
+    await delay(15);
+    assert.strictEqual(api.aiConfigState.model, 'gpt-4.1-mini', 'AI 配置在途刷新收到变更广播也必须收敛到最新模型');
+
+    // #18, #19, #21 内嵌 iframe 单地址、握手重放、新标签页分流
+    const postedToFrame = [];
+    const frameWin = { postMessage: (data, origin) => postedToFrame.push({ data, origin }) };
+    api.uiAiCfgFrame.src = 'about:blank';
+    api.uiAiCfgFrame.contentWindow = null;
+    await api.openVoiceClonePage();
+    const frameSrcAfterOpen = api.uiAiCfgFrame.src;
+    assert.match(frameSrcAfterOpen, /ai-settings\.html\?embedded=1$/, '内嵌设置必须使用单一 ?embedded=1 地址');
+    api.uiAiCfgFrame.contentWindow = frameWin;
+    win.dispatchEvent({
+      type: 'message',
+      source: frameWin,
+      origin: 'chrome-extension://ext-test-id',
+      data: { source: 'unipus-helper-ai-settings', type: 'UH_VOICE_CLONE_READY', open: false }
+    });
+    assert.ok(
+      postedToFrame.some((m) => m.data && m.data.type === 'UH_FOCUS_SECTION' && m.data.section === 'voice-clone'),
+      '收到 UH_VOICE_CLONE_READY 时应向待聚焦克隆区重放 UH_FOCUS_SECTION'
+    );
+    await api.openAiSettingsPage();
+    assert.strictEqual(api.uiAiCfgFrame.src, 'about:blank', '已打开内嵌设置页时再次点击设置入口应收起子页并释放 iframe');
+    await api.openAiSettingsPage();
+    assert.strictEqual(api.uiAiCfgFrame.src, frameSrcAfterOpen, '重新打开主 AI 设置应加载单一 ?embedded=1 地址');
+    await api.openVoiceClonePage();
+    assert.strictEqual(api.uiAiCfgFrame.src, frameSrcAfterOpen, '在主 AI 配置与克隆区切换不得重载 iframe src');
+    assert.deepStrictEqual(
+      plain(postedToFrame.at(-1).data),
+      { source: 'unipus-helper-parent', type: 'UH_FOCUS_SECTION', section: 'voice-clone' },
+      '已在内嵌设置页中切到克隆区应直接发 postMessage 聚焦'
+    );
+
+    const popoutBtn = api.uiBox._shadow.querySelectorAll('button').find((b) => b.textContent === '新标签页');
+    assert.ok(popoutBtn, '内嵌设置头部应存在新标签页按钮');
+    runtimeCalls.length = 0;
+    popoutBtn.click();
+    await delay(5);
+    assert.ok(runtimeCalls.some((m) => m.type === 'OPEN_VOICE_CLONE'), '克隆区展开时点新标签页应发 OPEN_VOICE_CLONE');
+    win.dispatchEvent({
+      type: 'message',
+      source: frameWin,
+      origin: 'chrome-extension://ext-test-id',
+      data: { source: 'unipus-helper-ai-settings', type: 'UH_VOICE_CLONE_TOGGLE', open: false }
+    });
+    runtimeCalls.length = 0;
+    popoutBtn.click();
+    await delay(5);
+    assert.ok(runtimeCalls.some((m) => m.type === 'OPEN_AI_SETTINGS'), '克隆区收起时点新标签页应发 OPEN_AI_SETTINGS');
+  } finally {
+    sbA.cleanup();
+  }
+
+  // --- B. #1 & #8 原音跟读题干与缓存校验（普通题 + 挖空题） ---
+  let origAudioFetchCalls = 0;
+  let origDemoClicks = 0;
+  const sbOrig = loadContentSandbox({
+    fastTimers: true,
+    hash: '#/course-v1:org+demo_orig96+2026_01/courseware/u1/u1g1/u1g2/u1g3/p_1',
+    onRuntimeMessage: async (msg) => {
+      if (msg.type === 'GET_ONBOARD_STATE') return { ok: true, ack: true, guide: true };
+      if (msg.type === 'GET_AI_CONFIG') return { ok: true, configured: false, hostGranted: false };
+      if (msg.type === 'GET_AUDIO') {
+        origAudioFetchCalls++;
+        return { ok: false, err: 'no-audio' };
+      }
+      if (msg.type === 'GET_MEDIA_SINCE') {
+        return { urls: origDemoClicks > 0 ? ['https://ucontent.unipus.cn/orig/new_stem.mp3'] : [] };
+      }
+      return { ok: true };
+    }
+  });
+  try {
+    const { h, doc, localStore, api } = sbOrig;
+    doc.cookie = 'csrftoken=csrf-orig96';
+    localStore.setItem('userInfo', JSON.stringify({ userId: 'stu_o96' }));
+    localStore.setItem('open_id', 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa');
+    localStore.setItem('unipusHelperOrig', '1');
+    localStore.setItem('unipusHelperRetryMin', '90');
+    mountAudioMocks(sbOrig);
+
+    const makeOrigLi = (txt, withBlank) => {
+      const demo = h('svg', { class: 'audio--circle-player-1X3DV' });
+      demo.addEventListener('click', () => { origDemoClicks++; });
+      const children = [
+        h('div', { class: 'sentencesToRead--html-view-class', text: txt }),
+        h('div', { class: 'sentencesToRead--record-pos-q4YSV' }, [
+          h('div', { class: 'sentencesToRead--circle-player-wrap-1hD7Z' }, [demo]),
+          h('svg', { class: 'sentencesToRead--record-circle-player-1ADLj' }),
+          h('svg', { class: 'sentencesToRead--record-circle-player-right-1w7mq' })
+        ])
+      ];
+      return h('li', { class: 'sentencesToRead--item-MA7ZO' }, children);
+    };
+    const liPlain = makeOrigLi('1. Original stem one.', false);
+    const liBlank = makeOrigLi('2. It just ______. (很好)', true);
+    const olOrig = h('ol', { class: 'sentencesToRead--wrapper-1rriJ' }, [liPlain, liBlank]);
+    let origReactState = { p_1: { c_1: {} } };
+    olOrig['__reactInternalInstance$o'] = {
+      _currentElement: { _owner: { _instance: { props: { userstate: origReactState } }, _currentElement: { _owner: null } } }
+    };
+    doc.body.appendChild(olOrig);
+    doc.body.appendChild(h('button', { type: 'button', text: '提 交', rect: { left: 200, top: 420, width: 80, height: 32 } }));
+
+    await api.boot();
+    api.setWorkMode('basic');
+    api.setAutoNext(false);
+    api.uiMode.value = 'clio';
+    api.uiMode.dispatchEvent({ type: 'change' });
+    const stemPlain0 = api.getSpeakingDomStemKey(liPlain);
+    const stemBlank0 = api.getSpeakingDomStemKey(liBlank);
+    api.writeQCacheItem('clio', 0, api.qSignature('Original stem one.', 'clio', null), { total: 96, accuracy: 96, fluency: 96, completeness: 100, details: [] }, 'https://cdn.example.com/u1g3/o0.wav', stemPlain0);
+    api.writeQCacheItem('clio', 1, api.qSignature('It just fine.', 'clio', null), { total: 95, accuracy: 95, fluency: 95, completeness: 100, details: [] }, 'https://cdn.example.com/u1g3/o1.wav', stemBlank0);
+    const clioSuffix = api.qSignature('X', 'clio', null).slice(1);
+    const qcSeeded = api.readQCache('clio');
+    assert.strictEqual(api.doesQCacheItemMatchDomLi(qcSeeded['0'], liPlain, 'clio', null, clioSuffix, 90, false), true);
+    assert.strictEqual(api.doesQCacheItemMatchDomLi(qcSeeded['1'], liBlank, 'clio', null, clioSuffix, 90, false), true, '挖空题答态凭 stemKey 必须仍能命中已存缓存');
+    api.refreshProfileBar();
+    assert.strictEqual(api.uiProfileCache.textContent, '缓存 2/2', '题干未变时侧栏应显示 缓存 2/2');
+
+    // 变更普通题与挖空题干后再检查
+    liPlain.querySelector('.sentencesToRead--html-view-class').textContent = '1. Totally different plain question.';
+    liBlank.querySelector('.sentencesToRead--html-view-class').textContent = '2. It just ______. (不一样)';
+    assert.strictEqual(api.doesQCacheItemMatchDomLi(qcSeeded['0'], liPlain, 'clio', null, clioSuffix, 90, false), false, '普通题干变化后必须拒用旧缓存');
+    assert.strictEqual(api.doesQCacheItemMatchDomLi(qcSeeded['1'], liBlank, 'clio', null, clioSuffix, 90, false), false, '挖空题干变化后必须拒用旧缓存');
+    api.refreshProfileBar();
+    assert.strictEqual(api.uiProfileCache.textContent, '', '题干变化后缓存角标必须清零隐藏');
+    const origOkChanged = await api.runOrigAudioMode(true);
+    assert.ok(origOkChanged !== true && (!origOkChanged || origOkChanged.ok !== true), '题干变更后 runOrigAudioMode 绝不可走全量缓存捷径提交旧分');
+    assert.ok(origDemoClicks > 0 && origAudioFetchCalls > 0, '未命中缓存捷径时应进入原音触发与拉取流程');
+
+    localStore.setItem('unipusHelperOrig', '0');
+    const changed = 'Totally different plain question.';
+    const cacheKey = Array.from({ length: sbOrig.sessionStore.length }, (_, index) => sbOrig.sessionStore.key(index))
+      .find(key => key.startsWith('unipusHelperQCache.') && key.includes('.clio.'));
+    assert.ok(cacheKey);
+    sbOrig.sessionStore.setItem(cacheKey, JSON.stringify({ _t: Date.now(), items: {
+      0: { sig: api.qSignature(changed, 'clio'), result: { total: 96 }, audioUrl: '' }
+    } }));
+    assert.ok(api.readQCache('clio')['0'], '旧版无音频缓存仍存在于存储中');
+    api.writeQCacheItem('clio', 0, api.qSignature(changed, 'clio'), { total: 96 }, '', api.getSpeakingDomStemKey(liPlain));
+    api.refreshProfileBar();
+    assert.strictEqual(api.uiProfileCache.textContent, '', '缺回放 URL 的断点数据不可标为可复用');
+  } finally {
+    sbOrig.cleanup();
+  }
+
+  // --- C. #7 清主 AI 配置保护活跃克隆空间域名授权 + 派发 uh-permissions-updated ---
+  const revokedPatterns = [];
+  let permUpdatedEvents = 0;
+  const sbClearMain = loadAiSettingsSandbox({
+    grantedOrigins: ['https://api.openai.com/*', originAlpha + '/*'],
+    onPermissionRemove: (p) => {
+      if (p && Array.isArray(p.origins)) revokedPatterns.push(...p.origins);
+    },
+    onRuntimeMessage: async (msg) => {
+      if (msg.type === 'GET_THEME_PREF') return { ok: true, theme: 'light' };
+      if (msg.type === 'GET_AI_CONFIG') {
+        return {
+          ok: true,
+          configured: true,
+          revision: 1,
+          baseUrl: 'https://api.openai.com/v1',
+          originPattern: 'https://api.openai.com/*',
+          maskedKey: 'sk-1****9999',
+          model: 'gpt-4o-mini'
+        };
+      }
+      if (msg.type === 'GET_VOICE_CLONE_CONFIG') {
+        return { ok: true, hasKey: true, origin: originAlpha };
+      }
+      if (msg.type === 'SET_AI_CONFIG' && msg.clear) return { ok: true, revision: 2 };
+      return { ok: true };
+    }
+  });
+  sbClearMain.win.addEventListener('uh-permissions-updated', () => { permUpdatedEvents++; });
+  await delay(20);
+  sbClearMain.elements.btnClear.click();
+  await delay(5);
+  sbClearMain.elements.clearConfirmModal.close('confirm');
+  await delay(25);
+  assert.ok(revokedPatterns.includes('https://api.openai.com/*'), '清主配置应撤销原主 AI 域名授权');
+  assert.ok(!revokedPatterns.includes(originAlpha + '/*'), '清主配置绝不可误撤活跃声音克隆空间的百炼域名授权');
+  assert.ok(!String(sbClearMain.elements.statusBox.textContent || '').includes('仍保留'), '保护克隆域名不得触发虚假残留警告');
+  assert.strictEqual(permUpdatedEvents, 1, '清主配置后应向同页派发 uh-permissions-updated 事件');
+
+  // --- D. #11, #14, #15 后台 51 条钉选、读失败与乐观锁冲突 ---
+  const voices51 = Array.from({ length: 51 }, (_, i) => ({
+    id: `${cloneModel}-readaloud-z${String(i + 1).padStart(2, '0')}`,
+    status: 'OK',
+    name: `V${i + 1}`
+  }));
+  const voice51Id = voices51[50].id;
+  const bg11 = loadBackgroundSandbox({ grantedOrigins: [originAlpha + '/*'] });
+  const dispatch11 = (msg, sender = extSender) => new Promise((resolve) => bg11.listeners.onMessage(msg, sender, resolve));
+  const saved51Res = await dispatch11({
+    type: 'SET_VOICE_CLONE_CONFIG',
+    config: { regionId: 'cn-beijing', workspaceId: 'ws-alpha', apiKey: 'sk-bg-5151', activeVoiceId: voice51Id, voices: voices51 }
+  });
+  assert.strictEqual(saved51Res.ok, true);
+  assert.strictEqual(saved51Res.voices.length, 50);
+  assert.ok(saved51Res.voices.some((v) => v.id === voice51Id), '51 条截断为 50 条时必须钉选保留当前启用音色');
+  const read51Res = await dispatch11({ type: 'GET_VOICE_CLONE_CONFIG' });
+  assert.strictEqual(read51Res.activeVoiceId, voice51Id, '50 条窗口保留第 51 条后不得丢失 activeVoiceId');
+
+  // #15 VOICE_CLONE_API 复用已存密钥且 expectedRevision 过期返回 CONFIG_CONFLICT
+  const conflictApiRes = await dispatch11({
+    type: 'VOICE_CLONE_API',
+    regionId: 'cn-beijing',
+    workspaceId: 'ws-alpha',
+    action: 'list_voice',
+    expectedRevision: saved51Res.revision - 1
+  });
+  assert.strictEqual(conflictApiRes.ok, false);
+  assert.strictEqual(conflictApiRes.code, 'CONFIG_CONFLICT', '复密后台克隆操作携带过期 expectedRevision 必须返回 CONFIG_CONFLICT');
+
+  // #14 caches.open 读配置抛错返回 CONFIG_READ_FAILED
+  const bgReadFail = loadBackgroundSandbox({
+    grantedOrigins: [originAlpha + '/*'],
+    caches: { async open() { throw new Error('disk cache failure'); } }
+  });
+  const dispatchReadFail = (msg, sender = extSender) => new Promise((resolve) => bgReadFail.listeners.onMessage(msg, sender, resolve));
+  const apiFailRes = await dispatchReadFail({
+    type: 'VOICE_CLONE_API',
+    regionId: 'cn-beijing',
+    workspaceId: 'ws-alpha',
+    action: 'list_voice'
+  });
+  assert.strictEqual(apiFailRes.ok, false);
+  assert.strictEqual(apiFailRes.code, 'CONFIG_READ_FAILED', '后台缓存读取失败时 VOICE_CLONE_API 必须返回 CONFIG_READ_FAILED');
+
+  // --- E. #16, #17, #20, #27 voice-clone.js 前台防护、来源校验、冲突刷新与遮罩关闭 ---
+  const vcHtml = readSource('ai-settings.html');
+  const vcDom = createMockDom();
+  const vcDetailsBox = vcDom.h('details', { id: 'voice-clone-details' });
+  vcDom.doc.body.appendChild(vcDetailsBox);
+  for (const [, tag, id] of vcHtml.matchAll(/<(\w+)[^<>]*\sid="(clone-[\w-]+)"/g)) {
+    vcDom.doc.body.appendChild(vcDom.h(tag, { id }));
+  }
+  const vcModelSel = vcDom.doc.getElementById('clone-model');
+  for (const [, val, text] of vcHtml.matchAll(/<option value="([^"]+)">([^<]+)<\/option>/g)) {
+    if (val === 'cn-beijing' || val === 'ap-southeast-1') continue;
+    vcModelSel.appendChild(vcDom.h('option', { value: val }, [text]));
+  }
+  vcModelSel.value = cloneModel;
+  const vcNode = (n) => vcDom.doc.getElementById('clone-' + n);
+  vcNode('region').value = 'cn-beijing';
+  vcNode('file').files = [];
+  vcNode('result').hidden = true;
+  vcNode('rename-row').hidden = true;
+  vcNode('audio').pause = () => {};
+  vcNode('audio').load = () => {};
+  vcNode('remember').checked = true;
+
+  const vcWinListeners = Object.create(null);
+  const fakeParent = { isFakeParent: true };
+  let bgGetCalls = 0;
+  let deactivateConflictOnce = true;
+  const vcBgCalls = [];
+  let vcBgState = {
+    ok: true,
+    configured: true,
+    hasKey: true,
+    hostGranted: true,
+    regionId: 'cn-beijing',
+    workspaceId: 'ws-alpha',
+    keyMask: 'sk-a****9696',
+    revision: 3,
+    activeVoiceId: vClone,
+    voices: [{ id: vClone, status: 'OK', name: 'A音色' }, { id: vOther, status: 'OK', name: 'B音色' }]
+  };
+  vm.runInNewContext(readSource('voice-clone.js'), {
+    document: vcDom.doc,
+    window: {
+      parent: fakeParent,
+      confirm: () => true,
+      scrollTo: () => {},
+      addEventListener: (t, fn) => {
+        if (!vcWinListeners[t]) vcWinListeners[t] = [];
+        vcWinListeners[t].push(fn);
+      },
+      removeEventListener: () => {}
+    },
+    location: { search: '?embedded=1', hash: '' },
+    URLSearchParams,
+    localStorage: vcDom.createStorage(),
+    chrome: {
+      permissions: { request: async () => true },
+      runtime: {
+        sendMessage: (payload, cb) => {
+          vcBgCalls.push(payload);
+          let res = { ok: true };
+          if (payload.type === 'GET_VOICE_CLONE_CONFIG') {
+            bgGetCalls++;
+            res = Object.assign({}, vcBgState, { voices: vcBgState.voices.slice() });
+          } else if (payload.type === 'SET_VOICE_CLONE_CONFIG' && payload.config && payload.config.activeVoiceId === '' && deactivateConflictOnce) {
+            deactivateConflictOnce = false;
+            vcBgState = Object.assign({}, vcBgState, { revision: 4, activeVoiceId: vOther });
+            res = { ok: false, code: 'CONFIG_CONFLICT', err: 'stale' };
+          }
+          const p = Promise.resolve(res);
+          if (cb) p.then(cb);
+          return p;
+        },
+        onMessage: { addListener: () => {} }
+      }
+    },
+    FileReader: class { readAsDataURL() { this.result = 'data:audio/wav;base64,UklGRg=='; this.onload(); } },
+    fetch: async () => new MockResponse({ output: {} }),
+    URL: { createObjectURL: () => 'blob:vc', revokeObjectURL: () => {} },
+    atob, Blob, AbortController, setTimeout, clearTimeout
+  }, { filename: 'voice-clone.js' });
+
+  await delay(20);
+  assert.strictEqual(vcDetailsBox.open, false);
+
+  // #20 伪造父窗口 origin / source 必须忽略；合法 parent + origin 才展开
+  const dispatchVcMsg = (ev) => (vcWinListeners.message || []).forEach((fn) => fn(ev));
+  dispatchVcMsg({ source: fakeParent, origin: 'https://evil.example', data: { type: 'UH_FOCUS_SECTION', section: 'voice-clone' } });
+  assert.strictEqual(vcDetailsBox.open, false, '非 Unipus 合法 origin 的 UH_FOCUS_SECTION 必须忽略');
+  dispatchVcMsg({ source: { other: true }, origin: 'https://ucontent.unipus.cn', data: { type: 'UH_FOCUS_SECTION', section: 'voice-clone' } });
+  assert.strictEqual(vcDetailsBox.open, false, '非 window.parent 的 UH_FOCUS_SECTION 必须忽略');
+  dispatchVcMsg({ source: fakeParent, origin: 'https://ucontent.unipus.cn', data: { type: 'UH_FOCUS_SECTION', section: 'voice-clone' } });
+  assert.strictEqual(vcDetailsBox.open, true, '合法 parent 与 origin 的 UH_FOCUS_SECTION 应展开克隆折叠区');
+
+  // #27 点击 confirmModal 遮罩自身可关闭并返回 cancel
+  vcNode('voice').value = vClone;
+  vcNode('voice').dispatchEvent({ type: 'change' });
+  vcNode('delete').click();
+  await delay(5);
+  assert.strictEqual(vcNode('confirm-modal').open, true);
+  vcNode('confirm-modal').dispatchEvent({ type: 'click', target: vcNode('confirm-modal') });
+  await delay(10);
+  assert.strictEqual(vcNode('confirm-modal').open, false, '点击确认弹窗遮罩应关闭弹窗');
+  assert.strictEqual(vcNode('confirm-modal').returnValue, 'cancel');
+  assert.strictEqual(vcBgCalls.filter((c) => c.type === 'VOICE_CLONE_API' && c.action === 'delete_voice').length, 0);
+
+  // #16 打开删除确认框期间工作空间改变再确认 -> 取消删除
+  vcNode('delete').click();
+  await delay(5);
+  vcNode('workspace').value = 'ws-changed';
+  vcNode('confirm-modal').close('confirm');
+  await delay(15);
+  assert.strictEqual(vcBgCalls.filter((c) => c.type === 'VOICE_CLONE_API' && c.action === 'delete_voice').length, 0, '确认期间工作空间被切换必须取消云端删除');
+  assert.match(vcNode('status').textContent, /已更改，已取消删除/);
+  vcNode('workspace').value = 'ws-alpha';
+  vcWinListeners['uh-permissions-updated'].forEach((fn) => fn());
+  await delay(20);
+
+  // #17 停用按钮收到 CONFIG_CONFLICT 自动重拉状态
+  const bgGetBeforeDeact = bgGetCalls;
+  vcNode('voice').value = vClone;
+  vcNode('voice').dispatchEvent({ type: 'change' });
+  vcNode('use-synth').click();
+  await delay(25);
+  assert.ok(bgGetCalls > bgGetBeforeDeact, '停用遇到 CONFIG_CONFLICT 必须自动重拉后台状态');
+  assert.match(vcNode('status').textContent, /自动刷新/);
+
+  // --- F. #22–#26 CSS 样式规则回归检查 ---
+  const ctSrc = readSource('content.js');
+  assert.strictEqual(ctSrc.includes('--warn-fg'), false, 'content.js 不得残留未定义的 --warn-fg CSS 变量');
+  assert.match(ctSrc, /\.uh-voice-clone-hint\[data-warn="true"\]\s*\{[^}]*var\(--warn\b/);
+  assert.match(ctSrc, /\.uh-preview-btn:disabled\s*\{[^}]*cursor:\s*not-allowed/);
+  assert.match(ctSrc, /\.uh-preview-btn\[data-busy="true"\]:disabled\s*\{[^}]*cursor:\s*wait/);
+
+  assert.match(vcHtml, /\.clone-select:disabled\s*\{[^}]*cursor:\s*not-allowed/);
+  assert.match(vcHtml, /\.field-hint\s*\{[^}]*overflow-wrap:\s*anywhere/);
+  assert.match(vcHtml, /\.adv-summary-hint\s*\{[^}]*text-overflow:\s*ellipsis/);
+  assert.match(vcHtml, /\.btn:disabled\s*\{[^}]*cursor:\s*not-allowed/);
+  assert.match(vcHtml, /body\[data-ai-busy="true"\]\s+#ai-form\s+\.btn:disabled[^}]*cursor:\s*wait/);
+});
+
+test('97.voice_clone_hosted_orig_audio_routing: 启用克隆音色后 AI 全托管与智能模式遇示范原音均改走克隆合成，且未加载首击、假点击与刷新续跑均受保护', async () => {
+  const cloneModel = 'qwen-audio-3.1-tts-flash';
+  const vClone = cloneModel + '-readaloud-h97';
+  const originCn = 'https://ws-h97.cn-beijing.maas.aliyuncs.com';
+
+  const createOrigSpeakingEnv = (opts = {}) => {
+    let activeVoice = opts.activeVoice ?? '';
+    let ttsCalls = 0;
+    const ttsVoices = [];
+    let origDemoClicks = 0;
+    let origAudioFetchCalls = 0;
+    let aiChatCalls = 0;
+    let subClicks = 0;
+    let upSeq = 0;
+    let holdCloneResolve = null;
+    let userstate = { p_1: { c_1: {} } };
+    const answerList = {};
+    const reactProps = {
+      get userstate() { return userstate; },
+      courseSummaryActions: { setUserAnswer: (idx, obj) => { answerList[idx] = plain(obj); } },
+      userstateActions: { saveData: (n) => { if (n) userstate = plain(n); } }
+    };
+
+    const sb = loadContentSandbox({
+      fastTimers: true,
+      fastTimerCapMs: opts.fastTimerCapMs,
+      hash: opts.hash || '#/course-v1:org+demo_97+2026_01/courseware/u9/u9g1/u9g2/u9g3/p_1',
+      fetch: async (url) => {
+        const u = String(url);
+        if (u.includes('/course/api/v3/clio/sig')) return new MockResponse({ timestamp: '1700000970', sig: 'sig-97' }, { status: 200 });
+        if (u.includes('/media/user_resource/cms/token')) {
+          upSeq++;
+          return new MockResponse({
+            upToken: 'utok-97',
+            fileKey: 'u9g3/q' + upSeq + '.wav',
+            domain: 'https://cdn.example.com',
+            zone: 'z0'
+          }, { status: 200 });
+        }
+        if (u.includes('upload.qiniup.com')) return new MockResponse({ ok: true }, { status: 200 });
+        return new MockResponse({}, { status: 404 });
+      },
+      onRuntimeMessage: async (msg) => {
+        if (msg.type === 'GET_ONBOARD_STATE') return { ok: true, ack: true, guide: true };
+        if (msg.type === 'GET_AI_CONFIG') {
+          return { ok: true, configured: true, hostGranted: true, baseUrl: 'https://api.openai.com/v1', model: 'gpt-4o-mini' };
+        }
+        if (msg.type === 'GET_VOICE_CLONE_CONFIG') {
+          if (opts.failCloneRead) return { ok: false, code: 'CONFIG_READ_FAILED' };
+          const payload = {
+            ok: true,
+            configured: true,
+            hasKey: true,
+            hostGranted: true,
+            regionId: 'cn-beijing',
+            workspaceId: 'ws-h97',
+            origin: originCn,
+            keyMask: 'sk-h****9797',
+            revision: 1,
+            activeVoiceId: activeVoice,
+            voices: [{ id: vClone, status: 'OK', name: '我的声音' }]
+          };
+          if (opts.holdCloneLoad) {
+            opts.holdCloneLoad = false;
+            return await new Promise((resolve) => { holdCloneResolve = () => resolve(payload); });
+          }
+          return payload;
+        }
+        if (msg.type === 'TTS') {
+          ttsCalls++;
+          ttsVoices.push(msg.voice);
+          return { ok: true, b64: Buffer.from('RIFF_VALID_97_' + ttsCalls).toString('base64') };
+        }
+        if (msg.type === 'GET_AUDIO') {
+          origAudioFetchCalls++;
+          return { ok: false, err: 'no-audio' };
+        }
+        if (msg.type === 'GET_MEDIA_SINCE') {
+          return { urls: origDemoClicks > 0 ? ['https://ucontent.unipus.cn/orig/h97.mp3'] : [] };
+        }
+        if (msg.type === 'AI_CHAT') {
+          aiChatCalls++;
+          return { ok: true, structured: { answers: [{ index: 1, answer: 'A' }] } };
+        }
+        if (msg.type === 'CDP_ATTACH' || msg.type === 'CDP_DETACH') return { ok: true };
+        if (msg.type === 'EVAL') return { ok: true, value: String(vm.runInContext(msg.expr, sb.ctx)) };
+        return { ok: true };
+      }
+    });
+
+    const { h, doc, localStore, api } = sb;
+    doc.cookie = 'csrftoken=csrf-97';
+    localStore.setItem('userInfo', JSON.stringify({ userId: 'stu_97', open_id: '97979797979797979797979797979797' }));
+    localStore.setItem('unipusHelperVoice', 'en-GB-SoniaNeural');
+    localStore.setItem('unipusHelperRetryMin', '90');
+    sb.win.AudioContext = class {
+      async decodeAudioData() {
+        return { duration: 1.2, numberOfChannels: 1, sampleRate: 16000, getChannelData: () => new Float32Array(2048) };
+      }
+      async close() {}
+    };
+    sb.win.OfflineAudioContext = class {
+      constructor(_c, l) { this._len = Math.max(1, l || 2048); }
+      createBufferSource() { return { playbackRate: { value: 1 }, connect: () => {}, start: () => {} }; }
+      get destination() { return {}; }
+      async startRendering() { return { getChannelData: () => new Float32Array(this._len) }; }
+    };
+    sb.ctx.WebSocket = class {
+      constructor() {
+        this.readyState = 1;
+        setTimeout(() => { if (this.onopen) this.onopen(); }, 0);
+      }
+      send(data) {
+        if (typeof data === 'string' && data.includes('"stop"')) {
+          setTimeout(() => {
+            if (this.onmessage) {
+              this.onmessage({
+                data: JSON.stringify({
+                  code: 0,
+                  finalResult: { url: '', result: { total: 96, accuracy: 96, fluency: 96, completeness: 100, details: [] } }
+                })
+              });
+            }
+          }, 0);
+        }
+      }
+      close() {}
+    };
+
+    const demo = h('svg', { class: 'audio--circle-player-1X3DV' });
+    demo.addEventListener('click', () => { origDemoClicks++; });
+    const ol = h('ol', { class: 'sentencesToRead--wrapper-1rriJ' }, [
+      h('li', { class: 'sentencesToRead--item-MA7ZO' }, [
+        h('div', { class: 'sentencesToRead--html-view-class', text: '1. Practice English aloud every morning.' }),
+        h('div', { class: 'sentencesToRead--record-pos-q4YSV' }, [
+          h('div', { class: 'sentencesToRead--circle-player-wrap-1hD7Z' }, [demo]),
+          h('svg', { class: 'sentencesToRead--record-circle-player-1ADLj' }),
+          h('svg', { class: 'sentencesToRead--record-circle-player-right-1w7mq' })
+        ])
+      ])
+    ]);
+    ol['__reactInternalInstance$r'] = {
+      _currentElement: { _owner: { _instance: { props: reactProps }, _currentElement: { _owner: null } } }
+    };
+    const subBtn = h('button', { type: 'button', text: '提 交', rect: { left: 200, top: 420, width: 80, height: 32 } });
+    subBtn.addEventListener('click', () => {
+      subClicks++;
+      subBtn.remove();
+      doc.body.appendChild(h('div', { class: 'banner-97', text: '本次得分：96分' }));
+    });
+    doc.body.appendChild(ol);
+    doc.body.appendChild(subBtn);
+
+    return {
+      sb,
+      ol,
+      subBtn,
+      api,
+      setActiveVoice: (v) => { activeVoice = v; },
+      releaseCloneLoad: () => { if (holdCloneResolve) { const fn = holdCloneResolve; holdCloneResolve = null; fn(); } },
+      resetRunState: () => {
+        userstate = { p_1: { c_1: {} } };
+        Object.keys(answerList).forEach((k) => delete answerList[k]);
+        sb.sessionStore.clear();
+      },
+      getCounts: () => ({ ttsCalls, ttsVoices: ttsVoices.slice(), origDemoClicks, origAudioFetchCalls, aiChatCalls, subClicks })
+    };
+  };
+
+  // 1) 未启用克隆音色时，带示范原音的跟读题在 AI 全托管与基础智能下仍优先走免费抓原音 (clio)
+  const envMain = createOrigSpeakingEnv({ activeVoice: '' });
+  try {
+    const { api, ol, sb } = envMain;
+    await api.boot();
+    await api.refreshVoiceCloneState(true);
+    assert.strictEqual(api.detectPageProfile().hasOrigAudio, true, '夹具页必须存在示范原音按钮');
+
+    api.setWorkMode('basic');
+    api.setAutoNext(false);
+    api.uiMode.value = 'auto';
+    api.uiMode.dispatchEvent({ type: 'change' });
+    assert.strictEqual(api.resolveBasicMode(), 'clio', '未启用克隆音色时基础智能遇有原音应走 clio');
+
+    api.setWorkMode('ai');
+    api.setAiActionMode('auto');
+    api.syncAiBaseInfo();
+    assert.strictEqual(api.resolveBasicMode(), 'clio', '未启用克隆音色时 AI 全托管遇有原音仍走免费 clio');
+
+    // 2) 启用克隆音色后，AI 全托管（无论基础曾停在 auto 还是 clio）均走克隆音色合成，不触碰示范原音
+    envMain.setActiveVoice(vClone);
+    await api.refreshVoiceCloneState(true);
+    assert.strictEqual(api.voiceGet(), vClone);
+    for (const prevMode of ['auto', 'clio']) {
+      api.uiMode.value = prevMode;
+      sb.localStore.setItem('unipusHelperMode', prevMode);
+      api.uiMode.dispatchEvent({ type: 'change' });
+      api.syncAiBaseInfo();
+      assert.strictEqual(api.resolveBasicMode(), 'synthapi', '启用克隆后 AI 全托管（原 ' + prevMode + '）必须解析为 synthapi');
+      assert.match(api.uiAiBaseInfo.textContent, /智能→免录音/, '摘要必须反映已切至免录音');
+      assert.match(api.uiAiBaseInfo.textContent, /我的声音/, '摘要必须展示克隆音色名称');
+    }
+
+    // 保留在 prevMode === 'clio' 状态下测试：AI 全托管点击主按钮仍走克隆音色合成
+    envMain.resetRunState();
+    api.setAutoNext(false); // 避免单页提交后尝试跨节跳转影响本页计数
+    api.uiBtn.dispatchEvent({ type: 'click', isTrusted: true });
+    for (let i = 0; i < 40 && envMain.getCounts().subClicks < 1; i++) await delay(10);
+    const countsAfterHostedClick = envMain.getCounts();
+    assert.strictEqual(
+      countsAfterHostedClick.subClicks,
+      1,
+      '全托管真实点击应完成克隆合成并提交 (step=' + api.getStepText() + ', msg=' + api.uiMsg.textContent + ', tts=' + countsAfterHostedClick.ttsCalls + ')'
+    );
+    assert.deepStrictEqual(countsAfterHostedClick.ttsVoices, [vClone], '必须调用启用中的克隆音色 TTS');
+    assert.strictEqual(countsAfterHostedClick.origDemoClicks, 0, '启用克隆后全托管绝不可去点示范原音');
+    assert.strictEqual(countsAfterHostedClick.origAudioFetchCalls, 0, '启用克隆后全托管绝不可发 GET_AUDIO 抓原音');
+
+    // 4) 基础模式下，启用克隆时「智能」走 synthapi，显式切「抓原音 (clio)」仍尊重用户选择
+    api.setWorkMode('basic');
+    api.uiMode.value = 'auto';
+    api.uiMode.dispatchEvent({ type: 'change' });
+    assert.strictEqual(api.resolveBasicMode(), 'synthapi', '基础智能启用克隆时应走 synthapi');
+    api.uiMode.value = 'clio';
+    api.uiMode.dispatchEvent({ type: 'change' });
+    assert.strictEqual(api.resolveBasicMode(), 'clio', '基础模式显式点选抓原音 (clio) 仍应保留 clio');
+  } finally {
+    envMain.sb.cleanup();
+  }
+
+  // 5a) 启用克隆音色时，客观题页全托管连做（isTrusted:false）假点击不得启动连做或触发后续付费合成
+  const envFakeObj = createOrigSpeakingEnv({ activeVoice: vClone });
+  try {
+    const { sb, ol, api } = envFakeObj;
+    await api.boot();
+    await api.refreshVoiceCloneState(true);
+    await api.refreshAiConfigState(true);
+    ol.remove();
+    const selBox = sb.h('div', { class: 'question-item' }, [
+      sb.h('span', { text: '1. Choose A' }),
+      sb.h('div', { class: 'Select dropdown-select' }, [sb.h('div', { class: 'Select-control' })])
+    ]);
+    sb.doc.body.appendChild(selBox);
+    api.setWorkMode('ai');
+    api.setAiActionMode('auto');
+    assert.strictEqual(api.detectPageProfile().pageKind, 'objective_choice');
+    assert.strictEqual(api.continuousRunActive, false);
+    api.uiBtn.dispatchEvent({ type: 'click', isTrusted: false });
+    await delay(20);
+    assert.strictEqual(api.continuousRunActive, false, '启用克隆时客观题页假点击不可开启全托管连做');
+    assert.strictEqual(envFakeObj.getCounts().aiChatCalls, 0, '假点击不得触发 AI 请求');
+    assert.strictEqual(envFakeObj.getCounts().ttsCalls, 0, '假点击不得触发 TTS 请求');
+    assert.match(api.uiMsg.textContent, /仅响应本人真实点击/);
+  } finally {
+    envFakeObj.sb.cleanup();
+  }
+
+  // 3) 页面刚打开尚未拉完克隆配置（voiceCloneState.loaded === false）时直接真实点击主按钮，须等待加载后再按克隆音色合成
+  const envLazy = createOrigSpeakingEnv({ activeVoice: vClone, holdCloneLoad: true, fastTimerCapMs: 120 });
+  try {
+    const { api } = envLazy;
+    await api.boot();
+    assert.strictEqual(api.voiceCloneState.loaded, false, '挂起配置返回前 loaded 应为 false');
+    api.setWorkMode('ai');
+    api.setAiActionMode('auto');
+    api.setAutoNext(false);
+    api.uiBtn.dispatchEvent({ type: 'click', isTrusted: true });
+    await delay(10);
+    assert.strictEqual(api.voiceCloneState.loaded, false, '等待窗口内配置仍在加载中，不得提前超时');
+    assert.strictEqual(envLazy.getCounts().origDemoClicks, 0, '克隆状态未加载前绝不可抢跑抓原音');
+    envLazy.releaseCloneLoad();
+    for (let i = 0; i < 120 && envLazy.getCounts().subClicks < 1; i++) await delay(15);
+    const lazyCounts = envLazy.getCounts();
+    assert.strictEqual(
+      lazyCounts.subClicks,
+      1,
+      '等克隆状态加载完成后应按克隆音色合成并提交 (loaded=' + api.voiceCloneState.loaded + ', voice=' + api.voiceGet() + ', tts=' + lazyCounts.ttsCalls + ', step=' + api.getStepText() + ', msg=' + api.uiMsg.textContent + ')'
+    );
+    assert.deepStrictEqual(lazyCounts.ttsVoices, [vClone]);
+    assert.strictEqual(lazyCounts.origDemoClicks, 0);
+    assert.strictEqual(lazyCounts.origAudioFetchCalls, 0);
+  } finally {
+    envLazy.sb.cleanup();
+  }
+
+  for (const change of ['section', 'page', 'prompt']) {
+    const env = createOrigSpeakingEnv({ activeVoice: vClone, holdCloneLoad: true, fastTimerCapMs: 120 });
+    try {
+      const { api, sb, ol } = env;
+      const page = change === 'page' ? sb.h('div', { class: 'pclayout--step', text: '1/2' }) : null;
+      if (page) sb.doc.body.appendChild(page);
+      await api.boot();
+      api.setWorkMode('ai');
+      api.setAiActionMode('auto');
+      api.uiBtn.dispatchEvent({ type: 'click', isTrusted: true });
+      assert.strictEqual(api.voiceCloneState.loaded, false, change + ' 切换前应仍在等待音色配置');
+      if (page) {
+        assert.strictEqual(api.readPageStepInfo(), '1/2');
+        page.textContent = '2/2';
+        assert.strictEqual(api.readPageStepInfo(), '2/2');
+      } else if (change === 'section') {
+        const oldHash = sb.win.location.hash;
+        sb.win.location.hash = oldHash.replace('/u9g3/', '/u9g4/');
+        assert.notStrictEqual(sb.win.location.hash, oldHash);
+        sb.win.dispatchEvent({ type: 'hashchange' });
+      }
+      ol.firstChild.querySelector('.sentencesToRead--html-view-class').textContent = '1. Read the next exercise aloud.';
+      env.releaseCloneLoad();
+      for (let i = 0; i < 60 && !/已取消本次启动/.test(api.getStepText()); i++) await delay(10);
+      assert.match(api.getStepText(), /练习已切换.*已取消本次启动/, change);
+      const afterSwitch = env.getCounts();
+      assert.deepStrictEqual([afterSwitch.ttsCalls, afterSwitch.origDemoClicks, afterSwitch.subClicks], [0, 0, 0], change);
+      assert.strictEqual(api.continuousRunActive, false, change + ' 切换后不能启动连做');
+      api.uiBtn.dispatchEvent({ type: 'click', isTrusted: true });
+      for (let i = 0; i < 100 && !env.getCounts().ttsCalls; i++) await delay(10);
+      assert.deepStrictEqual(env.getCounts().ttsVoices, [vClone], change + ' 在新练习重新点击才能合成');
+    } finally { env.sb.cleanup(); }
+  }
+
+  const heldRefreshOptions = { fastTimerCapMs: 120 };
+  const heldRefresh = createOrigSpeakingEnv(heldRefreshOptions);
+  try {
+    const { api } = heldRefresh;
+    await api.boot();
+    await api.refreshVoiceCloneState(true);
+    assert.strictEqual(api.voiceGet(), 'en-GB-SoniaNeural');
+    api.setWorkMode('ai');
+    api.setAiActionMode('auto');
+    heldRefresh.setActiveVoice(vClone);
+    heldRefreshOptions.holdCloneLoad = true;
+    const refresh = api.refreshVoiceCloneState(true);
+    api.uiBtn.dispatchEvent({ type: 'click', isTrusted: true });
+    assert.strictEqual(api.voiceGet(), 'en-GB-SoniaNeural', '点击时最后确认的仍是免费音色');
+    heldRefresh.releaseCloneLoad();
+    await refresh;
+    assert.strictEqual(api.voiceGet(), vClone);
+    for (let i = 0; i < 60 && !/请手动点击开始/.test(api.getStepText()); i++) await delay(10);
+    assert.match(api.getStepText(), /克隆音色.*已暂停.*手动点击开始/);
+    const oldClick = heldRefresh.getCounts();
+    assert.deepStrictEqual([oldClick.ttsCalls, oldClick.origDemoClicks, oldClick.subClicks], [0, 0, 0]);
+    api.uiBtn.dispatchEvent({ type: 'click', isTrusted: true });
+    for (let i = 0; i < 100 && !heldRefresh.getCounts().subClicks; i++) await delay(10);
+    const freshClick = heldRefresh.getCounts();
+    assert.deepStrictEqual(freshClick.ttsVoices, [vClone]);
+    assert.strictEqual(freshClick.subClicks, 1, api.getStepText());
+  } finally { heldRefresh.sb.cleanup(); }
+
+  for (const hasDemo of [true, false]) {
+    const options = { activeVoice: vClone, failCloneRead: !hasDemo };
+    const env = createOrigSpeakingEnv(options);
+    try {
+      if (!hasDemo) env.ol.querySelector('[class*="circle-player-wrap"]').remove();
+      const { api } = env;
+      await api.boot();
+      await api.refreshVoiceCloneState(true);
+      options.failCloneRead = true;
+      await api.refreshVoiceCloneState(true);
+      api.setWorkMode('ai');
+      api.setAiActionMode('auto');
+      api.setAutoNext(false);
+      api.uiBtn.dispatchEvent({ type: 'click', isTrusted: true });
+      await delay(25);
+      assert.strictEqual(api.voiceCloneState.loaded, false);
+      assert.match(api.getStepText(), /音色配置读取失败/);
+      const counts = env.getCounts();
+      assert.deepStrictEqual([counts.origDemoClicks, counts.ttsCalls, counts.subClicks], [0, 0, 0]);
+      options.failCloneRead = false;
+      api.uiBtn.dispatchEvent({ type: 'click', isTrusted: true });
+      for (let i = 0; i < 80 && !env.getCounts().subClicks; i++) await delay(10);
+      assert.deepStrictEqual(env.getCounts().ttsVoices, [vClone]);
+      assert.strictEqual(env.getCounts().subClicks, 1);
+    } finally { env.sb.cleanup(); }
+  }
+
+  // 5b) 启用克隆音色时，伪造 sessionStorage.setItem(ARUN, '1') 跑 boot() 不得自动发起付费 TTS
+  const envArun = createOrigSpeakingEnv({ activeVoice: vClone });
+  try {
+    const { sb, api } = envArun;
+    sb.localStore.setItem('unipusHelperWorkMode', 'ai');
+    sb.localStore.setItem('unipusHelperAiActionMode', 'auto');
+    sb.sessionStore.setItem('unipusHelperAutoRun', '1');
+    await api.boot();
+    for (let i = 0; i < 60 && !/防误扣费保护|手动点击开始/.test(api.uiMsg.textContent); i++) await delay(10);
+    const arunCounts = envArun.getCounts();
+    assert.strictEqual(arunCounts.ttsCalls, 0, '启用克隆音色时 ARUN 续跑绝不可自动触发百炼 TTS');
+    assert.strictEqual(arunCounts.origDemoClicks, 0);
+    assert.strictEqual(arunCounts.subClicks, 0);
+    assert.match(api.uiMsg.textContent, /防误扣费保护|手动点击开始/);
+  } finally {
+    envArun.sb.cleanup();
+  }
+
+  const changedResume = createOrigSpeakingEnv({ fastTimerCapMs: 100 });
+  try {
+    const { sb, api, ol, subBtn } = changedResume;
+    ol.querySelector('[class*="circle-player-wrap"]').remove();
+    subBtn.remove();
+    sb.localStore.setItem('unipusHelperWorkMode', 'ai');
+    sb.localStore.setItem('unipusHelperAiActionMode', 'auto');
+    sb.sessionStore.setItem('unipusHelperAutoRun', '1');
+    await api.boot();
+    for (let i = 0; i < 60 && !api.continuousRunActive; i++) await delay(10);
+    assert.strictEqual(api.continuousRunActive, true, '免费续跑应已开始等待题面');
+    assert.strictEqual(api.voiceGet(), 'en-GB-SoniaNeural');
+    assert.strictEqual(changedResume.getCounts().ttsCalls, 0);
+    changedResume.setActiveVoice(vClone);
+    await api.refreshVoiceCloneState(true);
+    assert.strictEqual(api.voiceGet(), vClone);
+    sb.doc.body.appendChild(subBtn);
+    for (let i = 0; i < 80 && api.continuousRunActive; i++) await delay(10);
+    assert.strictEqual(api.continuousRunActive, false, '续跑发现音色切到克隆后应暂停');
+    assert.match(api.getStepText(), /克隆音色.*已暂停.*手动点击开始/);
+    const paused = changedResume.getCounts();
+    assert.deepStrictEqual([paused.ttsCalls, paused.origDemoClicks, paused.subClicks], [0, 0, 0]);
+    api.uiBtn.dispatchEvent({ type: 'click', isTrusted: true });
+    for (let i = 0; i < 100 && !changedResume.getCounts().subClicks; i++) await delay(10);
+    const restarted = changedResume.getCounts();
+    assert.deepStrictEqual(restarted.ttsVoices, [vClone], '重新点击后可使用已选中的克隆音色');
+    assert.strictEqual(restarted.subClicks, 1, api.getStepText());
+  } finally { changedResume.sb.cleanup(); }
+
+  const failedResume = createOrigSpeakingEnv({ activeVoice: vClone, failCloneRead: true });
+  try {
+    failedResume.sb.localStore.setItem('unipusHelperWorkMode', 'ai');
+    failedResume.sb.localStore.setItem('unipusHelperAiActionMode', 'auto');
+    failedResume.sb.sessionStore.setItem('unipusHelperAutoRun', '1');
+    await failedResume.api.boot();
+    for (let i = 0; i < 60 && !/音色配置读取失败/.test(failedResume.api.getStepText()); i++) await delay(10);
+    const counts = failedResume.getCounts();
+    assert.deepStrictEqual([counts.ttsCalls, counts.origDemoClicks, counts.subClicks], [0, 0, 0]);
+    assert.match(failedResume.api.getStepText(), /音色配置读取失败/);
+  } finally { failedResume.sb.cleanup(); }
+});
+
+test('110.exercise_privacy_material_and_cloze: 私密字段、材料范围和各组词库', async () => {
+  const result = { blanks: [{ blank: 2, letter: 'A' }, { blank: 1, letter: 'A' }] };
+  const chatRequests = [];
+  const sb = mediaReviewSandbox(msg => {
+    if (msg.type === 'GET_SUBMIT_RECEIPT') return { ok: true, receipts: [] };
+    if (msg.type === 'EVAL') return { ok: true, value: String(vm.runInContext(msg.expr, sb.ctx)) };
+    if (msg.type === 'AI_CHAT') {
+      chatRequests.push(msg);
+      return { ok: true, structured: result };
+    }
+    return { ok: true };
+  });
+  try {
+    const { api, doc, h } = sb;
+    const input = h('input', { type: 'text', rect: { width: 140, height: 28 } });
+    const secret = h('input', { type: 'password', value: 'offline-private-fixture' });
+    const dialog = h('div', { role: 'dialog' }, [secret]);
+    const exercise = h('main', {}, [h('div', { text: 'Fill in the valid input.' }), input]);
+    doc.body.appendChild(exercise);
+    doc.body.appendChild(dialog);
+    let clicks = 0;
+    const submit = h('button', { type: 'button', text: '提 交', rect: { left: 250, top: 320, width: 90, height: 30 } });
+    submit.addEventListener('click', () => { clicks++; });
+    doc.body.appendChild(submit);
+    await api.boot();
+    const generic = api.extractPageForAi('generic_exercise');
+    assert.strictEqual(generic.controls.length, 1);
+    assert.doesNotMatch(JSON.stringify(generic), /offline-private-fixture/);
+    const noChange = { structured: { actions: [{ op: 'click', id: generic.controls[0].id }] } };
+    assert.strictEqual(await api.applyAiResultToPage('generic_exercise', noChange, true), false);
+    assert.strictEqual(clicks, 0);
+    exercise.remove();
+    dialog.remove();
+    submit.remove();
+
+    const group = (phrase, words) => h('div', { class: 'banked-cloze' }, [
+      h('p', { class: 'bc-passage' }, [phrase, h('input', { class: 'bc-input', type: 'text' })]),
+      h('ul', { class: 'bc-options' }, words.map(word => h('li', { text: word })))
+    ]);
+    const cloze = h('main', {}, [group('First passage about fruit. ', ['A. apples', 'B. pears']),
+      group('Second passage about tools. ', ['A. pliers', 'B. hammer'])]);
+    doc.body.appendChild(cloze);
+    const payload = api.extractPageForAi('banked_cloze');
+    assert.deepStrictEqual(plain(payload.clozeGroups.map(g => g.blankIndices)), [[1], [2]]);
+    assert.match(payload.clozeGroups[0].passage, /First passage.*\(1\)/);
+    assert.match(payload.clozeGroups[1].passage, /Second passage.*\(2\)/);
+    const { exportsObj: bg } = loadBackgroundSandbox();
+    const prompt = JSON.stringify(bg.buildAiMessages('banked_cloze', payload));
+    assert.match(prompt, /本组空号】1.*apples.*本组空号】2.*pliers/);
+    assert.deepStrictEqual(plain(bg.inspectAnswerCompleteness(result, 'banked_cloze', payload)), []);
+    const wrongBank = { blanks: [{ blank: 1, letter: 'A', word: 'pliers' }, { blank: 2, letter: 'A' }] };
+    assert.ok(bg.inspectAnswerCompleteness(wrongBank, 'banked_cloze', payload).length);
+    assert.ok(await api.runAiAssist('banked_cloze', { autoAction: null }));
+    const clozeRequests = chatRequests.filter(req => req.taskType === 'banked_cloze');
+    assert.strictEqual(clozeRequests.length, 1);
+    assert.strictEqual(clozeRequests[0].payload.clozeGroups.length, 2);
+    assert.strictEqual(await api.applyBankedCloze({ structured: result }), 2);
+    assert.deepStrictEqual(cloze.querySelectorAll('input').map(node => node.value), ['apples', 'pliers']);
+    cloze.remove();
+
+    const stale = h('div', { class: 'transcript', text: 'Different audio material from the previous exercise.' });
+    const media = h('audio', { src: 'https://ucontent.unipus.cn/test-fixtures/current-audio.mp3' });
+    const diagram = h('svg', { role: 'img', 'aria-label': 'Figure 1', rect: { width: 260, height: 100 } });
+    mountMediaReviewExercise(sb, [media, diagram], []);
+    doc.body.appendChild(stale);
+    const scoped = api.extractPageForAi('objective_choice');
+    assert.strictEqual(scoped.materialStatus.listening, 'missing');
+    assert.strictEqual(scoped.materialStatus.images, 'missing');
+    assert.doesNotMatch(JSON.stringify(scoped), /previous exercise/);
+  } finally { sb.cleanup(); }
+});
+
+test('111.ai_reference_and_short_answer_write_confirmation: 参考生成与作答独立，写入后回读', async () => {
+  const requests = [];
+  const sb = mediaReviewSandbox(msg => {
+    if (msg.type === 'AI_CHAT') return new Promise(resolve => requests.push({ request: msg, resolve }));
+    if (msg.type === 'EVAL') return { ok: true, value: String(vm.runInContext(msg.expr, sb.ctx)) };
+    return { ok: true, receipts: [] };
+  });
+  const waitForRequests = async (count) => {
+    for (let i = 0; requests.length < count && i < 80; i++) await delay(5);
+    assert.ok(requests.length >= count, '独立操作有自己的 AI 请求');
+  };
+  try {
+    const { api, doc, h } = sb;
+    const main = h('main', { class: 'pclayout--main' }, [
+      h('div', { class: 'writing--question', text: 'Explain your choice in one sentence.' }),
+      h('textarea', { class: 'writing--textarea', rect: { width: 200, height: 70 } })
+    ]);
+    doc.body.appendChild(main);
+    const textarea = main.querySelector('textarea');
+    let submits = 0;
+    const submit = h('button', { type: 'button', text: '提 交', rect: { left: 220, top: 350, width: 90, height: 34 } });
+    submit.addEventListener('click', () => { submits++; });
+    doc.body.appendChild(submit);
+    await api.boot();
+    await api.refreshAiConfigState(true);
+    const reference = api.runAiAssist('short_answer', { autoAction: null });
+    await waitForRequests(1);
+    const apply = api.runAiAssist('short_answer', { autoAction: 'fill', fromMainBtn: true });
+    await waitForRequests(2);
+    const answer = { ok: true, structured: { drafts: [{ index: 1, draft: 'This draft was chosen by the writer.' }] } };
+    requests[0].resolve(answer);
+    requests[1].resolve(answer);
+    await Promise.all([reference, apply]);
+    assert.strictEqual(textarea.value, answer.structured.drafts[0].draft, '填入操作必须实际写入，而不是复用参考流程直接报成功');
+    textarea.addEventListener('input', () => { textarea.value = ''; });
+    textarea.value = '';
+    assert.strictEqual(await api.applyAiResultToPage('short_answer', answer, true), false);
+    assert.strictEqual(textarea.value, '');
+    assert.strictEqual(submits, 0, '受控输入框丢失写入时不能提交');
+  } finally { sb.cleanup(); }
+});
+
+test('108.multiselect_rejects_entire_invalid_answer: 多选含非法项时不勾选也不提交', async () => {
+  const sb = loadContentSandbox({ fastTimers: true });
+  try {
+    const { api, doc, h } = sb;
+    const boxes = [];
+    const labels = ['Alpha', 'Beta', 'Gamma', 'Delta'].map((text, i) => {
+      const box = h('input', { type: 'checkbox' });
+      box.checked = false;
+      boxes.push(box);
+      box.addEventListener('click', () => { box.checked = !box.checked; });
+      const label = h('label', {}, [box, ' ' + String.fromCharCode(65 + i) + '. ' + text]);
+      label.addEventListener('click', (event) => { if (event.target !== box) box.checked = !box.checked; });
+      return label;
+    });
+    doc.body.appendChild(h('div', { class: 'questions--question' }, [
+      h('div', { text: '1. Select two valid factors.' }), h('div', { class: 'multi-choice--options' }, labels)
+    ]));
+    let submits = 0;
+    const button = h('button', { type: 'button', text: '提 交', rect: { left: 200, top: 420, width: 80, height: 32 } });
+    button.addEventListener('click', () => { submits++; });
+    doc.body.appendChild(button);
+    await api.boot();
+    const structured = choice => ({ structured: { answers: [{ index: 1, choice }] }, rawText: '1. A' });
+    for (const result of ['A,Z', 'A,I', ['A', 'not-a-choice']].map(structured).concat({ rawText: '1. A,Z' })) {
+      assert.strictEqual(await api.applyObjectiveChoice(result), 0);
+      assert.strictEqual(await api.applyAiResultToPage('objective_choice', result, true), false);
+      assert.deepStrictEqual(boxes.map(box => box.checked), [false, false, false, false]);
+    }
+    assert.strictEqual(submits, 0);
+    for (const result of ['A,C', ['A', 'C']].map(structured).concat({ rawText: '1. A,C' })) {
+      boxes.forEach(box => { box.checked = false; });
+      assert.strictEqual(await api.applyObjectiveChoice(result), 1);
+      assert.deepStrictEqual(boxes.map(box => box.checked), [true, false, true, false]);
+    }
+  } finally { sb.cleanup(); }
+});
+
+test('105.archive_migration_and_failed_permission_change: 保全其他账号的旧记录并核对清理与授权结果', async () => {
+  const pause = (ms) => new Promise(resolve => setTimeout(resolve, ms));
+  const sig = 'svc:' + 'a'.repeat(64);
+  const config = { ok: true, configured: true, hostGranted: true, model: 'gpt-4o-mini', serviceSig: sig, configStamp: '105' };
+  const bg = loadBackgroundSandbox();
+  const pending = [];
+  const sb = loadContentSandbox({ onRuntimeMessage: (msg) => {
+    if (msg.type === 'GET_ONBOARD_STATE') return { ok: true, ack: true, guide: true };
+    if (msg.type === 'GET_AI_CONFIG') return config;
+    if (msg.type === 'LOAD_ARCHIVE_DATA') return new Promise(resolve => bg.listeners.onMessage(msg, {
+      id: 'ext-test-id', url: 'https://ucontent.unipus.cn/_utalk2_default/pc.html', frameId: 0,
+      tab: { id: 105, url: 'https://ucontent.unipus.cn/_utalk2_default/pc.html' }
+    }, resolve));
+    if (msg.type === 'SAVE_ARCHIVE_DATA' && msg.clear) return new Promise(resolve => pending.push({ bucket: msg.bucket, resolve }));
+    if (msg.type === 'SAVE_ARCHIVE_DATA' && msg.bucket === 'chat') return bg.exportsObj.saveArchiveBucket('chat', msg.items, { epoch: msg.epoch });
+    return { ok: true, epoch: 1 };
+  } });
+  try {
+    const key = 'unipusHelperAiChat_v1';
+    sb.localStore.setItem('userInfo', JSON.stringify({ userId: 'studentB' }));
+    sb.localStore.setItem(key, JSON.stringify(['A', 'B'].map(id => ({
+      id: 'old-tab-message-1', role: 'user', content: 'offline-' + id, ts: Date.now(), accountSig: 'uid:student' + id, serviceSig: sig
+    }))));
+    await sb.api.boot();
+    sb.api.hydrateAiChatHistory(true);
+    await pause(30);
+    assert.strictEqual(sb.localStore.getItem(key), null);
+    const archived = await bg.exportsObj.loadArchiveBucket('chat');
+    assert.deepStrictEqual([...new Set(archived.map(x => x.accountSig))].sort(), ['uid:studentA', 'uid:studentB']);
+    assert.ok(sb.api.aiChatMessages.every(x => x.accountSig === 'uid:studentB'), '保存时迁移两个账号，界面只显示当前账号');
+
+    const shadow = sb.api.uiBox._shadow;
+    shadow.querySelector('.uh-reset-data-btn').click();
+    shadow.querySelector('#uh-clear-data-modal').close('confirm');
+    assert.match(sb.api.uiMsg.textContent, /正在确认/);
+    assert.deepStrictEqual(pending.map(x => x.bucket).sort(), ['chat', 'logs']);
+    pending.find(x => x.bucket === 'chat').resolve({ ok: true, epoch: 2 });
+    await pause(15);
+    assert.match(sb.api.uiMsg.textContent, /正在确认/, '只收到聊天响应时仍不能报全部清理成功');
+    pending.find(x => x.bucket === 'logs').resolve({ ok: false, err: 'offline-write-failure' });
+    await pause(15);
+    assert.match(sb.api.uiMsg.textContent, /日志归档清理未确认/);
+  } finally { sb.cleanup(); }
+
+  const requested = [];
+  const removed = [];
+  const oldOrigin = 'https://api.openai.com/*';
+  const newOrigin = 'https://chat.audit.example/*';
+  const settings = loadAiSettingsSandbox({
+    grantedOrigins: [oldOrigin],
+    onPermissionRequest: async (p) => { requested.push(...p.origins); return true; },
+    onPermissionRemove: (p) => { removed.push(...p.origins); return true; },
+    onRuntimeMessage: async (msg) => {
+      if (msg.type === 'GET_THEME_PREF') return { ok: true, theme: 'light' };
+      if (msg.type === 'GET_AI_CONFIG') return { ...config, baseUrl: 'https://api.openai.com/v1', keyMask: 'sk-****2222', revision: 1 };
+      if (msg.type === 'SET_AI_CONFIG') return { ok: false, code: 'CONFIG_CONFLICT', currentRevision: 2, err: '配置已被修改' };
+      return { ok: true };
+    }
+  });
+  await pause(25);
+  const form = settings.elements;
+  form.inputBaseUrl.value = 'https://chat.audit.example/v1';
+  form.inputBaseUrl.dispatchEvent({ type: 'input' });
+  form.inputApiKey.value = 'sk-offline-new-origin';
+  form.inputApiKey.dispatchEvent({ type: 'input' });
+  form.btnSave.click();
+  await pause(45);
+  assert.ok(requested.includes(newOrigin));
+  assert.deepStrictEqual(removed, [newOrigin], '失败后只撤回这次新增且没有在用的授权');
+  assert.match(form.statusBox.textContent, /冲突/);
+});
+
+test('106.speaking_write_scope_and_resume: 停止合并重试，刷新后重新检查低分前页', async () => {
+  let mergeAttempts = 0;
+  let switchAccountBeforeWrite = false;
+  let delayedWriteResult;
+  const sb = loadContentSandbox({ fastTimers: true, onRuntimeMessage: async (msg) => {
+    if (msg.type === 'GET_ONBOARD_STATE') return { ok: true, ack: true, guide: true };
+    if (msg.type === 'EVAL' && String(msg.expr).includes('batchWrites')) {
+      mergeAttempts++;
+      if (switchAccountBeforeWrite) {
+        sb.localStore.setItem('userInfo', JSON.stringify({ userId: 'otherStudent' }));
+        const value = String(vm.runInContext(msg.expr, sb.ctx));
+        delayedWriteResult = JSON.parse(value);
+        return { ok: true, value };
+      }
+      sb.api.setAbortedForTest(true);
+      sb.win.location.hash = '#/course-v1:Test+T1+2025/u1/u1g2/p_1';
+      return { ok: true, value: '{"ok":false,"reason":"no-props"}' };
+    }
+    return { ok: false };
+  } });
+  try {
+    const { api, localStore, win } = sb;
+    localStore.setItem('userInfo', JSON.stringify({ userId: 'stu1' }));
+    await api.boot();
+    const result = { total: 87, accuracy: 87, fluency: 87, completeness: 100, details: [] };
+    const batch = [{
+      results: [result], audioUrls: ['https://example.test/offline.wav'], meta: { pageKey: 'p_1', compKey: 'c_1', baseOffset: 0 }
+    }];
+    assert.strictEqual(await api.injectMultiPageSpeakingBatch(batch), false);
+    assert.strictEqual(mergeAttempts, 1, '停止并切节后不再执行第二次写入');
+
+    api.setAbortedForTest(false);
+    switchAccountBeforeWrite = true;
+    assert.strictEqual(await api.injectMultiPageSpeakingBatch(batch), false);
+    assert.strictEqual(delayedWriteResult.reason, 'page-changed', '已排队的实际写入在同路由换账号后必须直接停止');
+    localStore.setItem('userInfo', JSON.stringify({ userId: 'stu1' }));
+    api.setWorkMode('ai');
+    api.setAiActionMode('auto');
+    localStore.setItem('unipusHelperRetryMin', '90');
+    win.location.hash = '#/course-v1:Test+T1+2025/u1/u1g2/p_2';
+    const stateKey = 'course-v1:Test+T1+2025-stu1-userstate.u1g2';
+    const draft = score => ({ p_1: { c_1: [{ recordUrl: 'https://example.test/offline.wav', score }] } });
+    localStore.setItem(stateKey, JSON.stringify(draft(82)));
+    assert.deepStrictEqual(plain((await api.probeMultiPagePrevDone(1)).missingPages), [1]);
+    localStore.setItem(stateKey, JSON.stringify(draft(93)));
+    assert.deepStrictEqual(plain((await api.probeMultiPagePrevDone(1)).missingPages), []);
+    localStore.setItem(stateKey, JSON.stringify({ __EXTEND_DATA__: { __SUMMARY__: {
+      indexMap: { p_1: { c_1: 0 }, p_2: { c_1: 1 } },
+      answerList: { 0: { isDone: true, recordUrl: 'https://example.test/offline.wav', specific_scores: { total: 0.82 } } }
+    } } }));
+    assert.deepStrictEqual(plain((await api.probeMultiPagePrevDone(1)).missingPages), [1], '索引明确归属前页的低分摘要也应重新核对');
+  } finally { sb.cleanup(); }
+});
+
+test('98.autosave_outcome_before_advancing: 有未决保存、迟到错误或页面切换时不得确认已保存', async () => {
+  for (const outcome of ['success', 'http500', 'network-error', 'stuck', 'changed-page', 'other-group', 'other-page', 'only-other-page']) {
+    const bg = loadBackgroundSandbox();
+    const pageUrl = 'https://ucontent.unipus.cn/_utalk2_default/pc.html';
+    const sender = { id: 'ext-test-id', url: pageUrl, frameId: 0, tab: { id: 17, url: pageUrl } };
+    const request = { tabId: 17, type: 'xmlhttprequest', method: 'POST', requestId: 'save-one',
+      url: 'https://ucontent.unipus.cn/course/api/save/u1g1' };
+    const second = { ...request, requestId: 'save-two', url: outcome === 'other-group' ? request.url.replace('u1g1', 'u1g2') : request.url };
+    if (outcome === 'other-page' || outcome === 'only-other-page') second.url += '/p_2';
+    if (outcome === 'only-other-page') request.url += '?page_id=p_2';
+    let polls = 0;
+    const sb = loadContentSandbox({ fastTimers: true, onRuntimeMessage: async (msg) => {
+      if (msg.type !== 'GET_SUBMIT_RECEIPT') return { ok: true, ack: true, guide: true };
+      assert.strictEqual(msg.includeSaves, true);
+      polls++;
+      if (polls === 1) {
+        for (const req of [request, second]) bg.listeners.onBeforeRequest({ ...req, timeStamp: msg.t });
+        bg.listeners.onCompleted({ ...request, statusCode: 200 });
+      } else if (polls === 3) {
+        if (outcome === 'changed-page') sb.win.location.hash = sb.win.location.hash.replace('/p_1', '/p_2');
+        if (outcome === 'network-error') bg.listeners.onErrorOccurred({ ...second, error: 'net::ERR_FAILED' });
+        if (['success', 'http500'].includes(outcome)) bg.listeners.onCompleted({ ...second, statusCode: outcome === 'success' ? 200 : 500 });
+      }
+      return new Promise(resolve => bg.listeners.onMessage(msg, sender, resolve));
+    } });
+    try {
+      const { api, doc, h, localStore } = sb;
+      localStore.setItem('userInfo', JSON.stringify({ userId: 'stu1' }));
+      await api.boot();
+      doc.body.appendChild(h('textarea', { class: 'writing--textarea', value: 'new draft' }));
+      const preDraftSnap = api.captureAutoSavedDraftSnapshot();
+      const fillStartTs = Date.now();
+      localStore.setItem('course-v1:Test+T1+2025-stu1-userstate.u1g1', JSON.stringify({ p_1: { c_1: 'new draft' } }));
+      const saved = await api.submitAiPage(null, 'short_answer', { expectedCount: 1, appliedCount: 1, preDraftSnap, fillStartTs });
+      const confirmed = ['success', 'other-group', 'other-page'].includes(outcome);
+      assert.strictEqual(saved, confirmed, outcome + ' ' + api.getStepText());
+      assert.strictEqual(!!localStore.getItem('unipusHelperLastSubmitMap'), confirmed);
+      if (!['other-group', 'other-page'].includes(outcome)) assert.ok(polls >= 3, outcome);
+    } finally { sb.cleanup(); }
+  }
+});
+
+test('99.clear_ai_permissions_with_unknown_clone: 克隆连接读取失败时保留可能共用的授权并清空主 AI', async () => {
+  const shared = ['https://ws-test.cn-beijing.maas.aliyuncs.com/*', 'https://*.aliyuncs.com/*'];
+  const primary = 'https://ai.example.org/*';
+  const revoked = [];
+  let clears = 0;
+  let cloneKnown = false;
+  const sb = loadAiSettingsSandbox({
+    grantedOrigins: [...shared, primary],
+    onPermissionRemove: (p) => { revoked.push(...p.origins); },
+    onRuntimeMessage: (msg) => {
+      if (msg.type === 'GET_VOICE_CLONE_CONFIG') return cloneKnown ? { ok: true, hasKey: false } : { ok: false, code: 'CONFIG_READ_FAILED' };
+      if (msg.type === 'GET_AI_CONFIG') return { ok: true, revision: 1, configured: true, baseUrl: 'https://ai.example.org/v1', model: 'test' };
+      if (msg.type === 'SET_AI_CONFIG' && msg.clear) { clears++; return { ok: true, revision: 2 }; }
+      return { ok: true };
+    }
+  });
+  await delay(10);
+  sb.elements.btnClear.click();
+  await delay(1);
+  sb.elements.clearConfirmModal.close('confirm');
+  await delay(15);
+  assert.strictEqual(clears, 1);
+  assert.ok(revoked.includes(primary));
+  assert.ok(shared.every(pattern => !revoked.includes(pattern)));
+  assert.match(sb.elements.statusBox.textContent, /已清空 AI 配置.*保留.*克隆/);
+  cloneKnown = true;
+  sb.elements.btnClear.click();
+  await delay(1);
+  sb.elements.clearConfirmModal.close('confirm');
+  await delay(15);
+  assert.strictEqual(clears, 2);
+  assert.ok(shared.every(pattern => revoked.includes(pattern)), '确认未保存克隆连接后可撤回之前保留的域名权限');
+});
+
+test('100.follow_reading_page_and_shared_score: 跟读只确认本页的新成绩，允许同题切复习态', async () => {
+  for (const scenario of ['shared-score', 'different-page', 'same-page-review', 'sibling-score', 'conflicting-scores']) {
+    const sb = loadContentSandbox({ fastTimers: true, onRuntimeMessage: (msg) => msg.type === 'GET_SUBMIT_RECEIPT'
+      ? { ok: true, receipts: [] } : { ok: true, ack: true, guide: true } });
+    try {
+      const { api, doc, h, win } = sb;
+      await api.boot();
+      const tab = h('button', { role: 'tab', 'aria-selected': 'true', 'aria-controls': 'current-panel', text: '练习1' });
+      const activeScore = h('div', { text: '本次得分：86分' });
+      const sharedScore = h('div', { class: 'sentenceOverall-banner', text: '本次得分：86分' });
+      const otherScore = h('div', { class: 'sentenceOverall-banner', text: '本次得分：86分' });
+      const submit = h('button', { text: '提交' });
+      doc.body.appendChild(tab);
+      doc.body.appendChild(h('section', { id: 'main-top' }, [
+        h('div', { id: 'current-panel', role: 'tabpanel' }, [activeScore, submit]),
+        h('div', { id: 'other-panel', role: 'tabpanel' }, [otherScore]), sharedScore
+      ]));
+      let clicks = 0;
+      const beforeHash = win.location.hash;
+      submit.addEventListener('click', () => {
+        clicks++;
+        submit.remove();
+        if (scenario === 'different-page') win.location.hash = beforeHash.replace('/p_1', '/p_2');
+        if (scenario === 'same-page-review') win.location.hash = beforeHash + '?sequence=review';
+        if (scenario === 'sibling-score') otherScore.textContent = '本次得分：100分';
+        else sharedScore.textContent = '本次得分：100分';
+        if (scenario === 'conflicting-scores') activeScore.textContent = '本次得分：91分';
+      });
+      const confirmed = await api.submitAndEnterDetail(submit);
+      assert.strictEqual(confirmed, scenario === 'shared-score' || scenario === 'same-page-review', scenario + ' ' + api.getStepText());
+      assert.strictEqual(clicks, 1);
+      if (scenario === 'different-page') assert.ok(win.location.hash.endsWith('/p_2'));
+      if (scenario === 'shared-score') assert.strictEqual(win.location.hash, beforeHash);
+    } finally { sb.cleanup(); }
+  }
+});
+
+test('101.same_route_tab_waits_for_prompt: 同一路由标签切换后等到题面更新', async () => {
+  const course = 'course-v1:Test+T1+2025';
+  const item = { course, leaf: 'u6g234', title: '练习1', path: 'u6/u6g114/u6g234', entryPage: 'p_1' };
+  const sb = loadContentSandbox({ fastTimers: true, fastTimerCapMs: 2, hash: '#/' + course + '/courseware/' + item.path + '/p_1' });
+  try {
+    const { api, doc, h } = sb;
+    const primary = h('div', { class: 'tabItem-1 active' }, [h('span', { class: 'tabName-1', text: '练一练' })]);
+    const first = h('button', { role: 'tab', class: 'circleTabItem-1', 'aria-selected': 'false', text: '练习1' });
+    const second = h('button', { role: 'tab', class: 'circleTabItem-2 active', 'aria-selected': 'true', text: '练习2' });
+    const prompt = h('div', { class: 'individual-presentation--_text', text: 'Describe the second exercise.' });
+    doc.body.appendChild(h('div', { class: 'tabList-27Jhp' }, [primary]));
+    doc.body.appendChild(h('div', { role: 'tablist', class: 'circleTabsBoxContent-1' }, [first, second]));
+    doc.body.appendChild(h('main', { id: 'main-top' }, [h('div', { class: 'individual-presentation' }, [prompt])]));
+    first.addEventListener('click', () => {
+      second.setAttribute('aria-selected', 'false');
+      second.classList.remove('active');
+      first.setAttribute('aria-selected', 'true');
+      first.classList.add('active');
+    });
+    await api.boot();
+    assert.ok(api.jumpToCourseLeaf(item));
+    assert.strictEqual(first.getAttribute('aria-selected'), 'true');
+    assert.strictEqual(api.detectPageProfile().pageKind, 'loading');
+    await delay(160);
+    assert.strictEqual(api.detectPageProfile().pageKind, 'loading');
+    assert.ok(api.jumpToCourseLeaf(item));
+    assert.strictEqual(api.detectPageProfile().pageKind, 'loading', '重复点击相同目标仍需等待第一次跳转的题面更新');
+    assert.strictEqual(await api.runAiAssist('speaking_open', { autoAction: 'ref' }), null);
+    prompt.textContent = 'Describe the first exercise.';
+    assert.strictEqual(api.detectPageProfile().pageKind, 'speaking_open');
+    assert.strictEqual(api.extractPageForAi('speaking_open').question, prompt.textContent);
+    assert.ok(api.jumpToCourseLeaf(item));
+    assert.strictEqual(api.detectPageProfile().pageKind, 'speaking_open');
+  } finally { sb.cleanup(); }
+});
+
+test('102.follow_reading_ten_pages_and_merge_failure: 十页跟读逐页完成，合并失败或合并时切页不点击提交', async () => {
+  for (const scenario of ['ten-pages', 'write-failed', 'page-changed']) {
+    const sb = loadContentSandbox({ fastTimers: true, fastTimerCapMs: 2 });
+    try {
+      const { api, doc, h, localStore } = sb;
+      const total = scenario === 'ten-pages' ? 10 : 2;
+      let page = 1;
+      let clicks = 0;
+      let written = [];
+      const step = h('div', { class: 'stepInfo-1' });
+      const prompt = h('div', { class: 'sentencesToRead--html-view-class' });
+      const main = h('main', { id: 'main-top' }, [h('ol', { class: 'sentencesToRead--wrapper' }, [
+        h('li', { class: 'sentencesToRead--item' }, [prompt, h('div', { class: 'sentencesToRead--record-pos' }, [
+          h('svg', { class: 'sentencesToRead--record-circle-player' }), h('svg', { class: 'sentencesToRead--record-circle-player-right' })
+        ])])
+      ])]);
+      const prev = h('button', { class: 'ant-btn prev' }), next = h('button', { class: 'ant-btn next' });
+      const submit = h('button', { text: '提交' });
+      const mount = n => {
+        page = n;
+        step.textContent = n + '/' + total;
+        prompt.textContent = 'Read aloud from exercise page ' + n + '.';
+        if (n === total) main.appendChild(submit);
+        else submit.remove();
+      };
+      doc.body.appendChild(main);
+      doc.body.appendChild(step);
+      doc.body.appendChild(h('div', { class: 'up-down' }, [prev, next]));
+      prev.addEventListener('click', () => mount(Math.max(1, page - 1)));
+      next.addEventListener('click', () => mount(Math.min(total, page + 1)));
+      submit.addEventListener('click', () => {
+        clicks++;
+        submit.remove();
+        main.appendChild(h('div', { text: '本次得分：87分' }));
+      });
+      const assessment = () => {
+        const batch = { pageNum: page, voice: 'en-GB-SoniaNeural', texts: [prompt.textContent],
+          results: [{ total: 87, lowScoreRetries: 2 }], audioUrls: ['fixture-page-' + page + '-attempt-2.wav'] };
+        api.markAssessedPage(batch);
+        return { ok: true, batch };
+      };
+      api.setSpeakingPageFixture(assessment, batches => {
+        written = Array.from(batches, b => [b.pageNum, b.results[0].total, b.audioUrls[0]]);
+        if (scenario === 'page-changed') mount(1);
+        return scenario !== 'write-failed';
+      });
+      mount(total);
+      await api.boot();
+      api.setWorkMode('ai');
+      api.setAiActionMode('auto');
+      api.setAutoNext(false);
+      localStore.setItem('unipusHelperRetryMin', '90');
+      localStore.setItem('unipusHelperRetryMaxCount', '2');
+      assert.strictEqual(await api.navigateExerciseToPage(1), true, scenario + ' 回首页');
+      const ok = await api.finalizeSpeakingRecordMultiPageAndSubmit('synthapi', assessment().batch);
+      const shouldSubmit = scenario === 'ten-pages';
+      assert.strictEqual(ok, shouldSubmit, scenario + ' ' + api.getStepText());
+      assert.strictEqual(clicks, shouldSubmit ? 1 : 0);
+      assert.deepStrictEqual(written, Array.from({ length: total }, (_, i) => [i + 1, 87, 'fixture-page-' + (i + 1) + '-attempt-2.wav']));
+      if (scenario === 'write-failed') assert.match(api.getStepText(), /合并写入失败/);
+    } finally { sb.cleanup(); }
+  }
+});
+
+test('107.course_navigation_and_progress_identity: 手动切节、交错同步、同名小节及视频完成确认', async () => {
+  const course = 'course-v1:Test+Navigation+2026';
+  const route = (unit, group) => '#/' + course + '/courseware/' + unit + '/' + group + '/p_1';
+  const startRoute = route('u1', 'u1g101');
+  const boot = async (sb) => {
+    sb.localStore.setItem('userInfo', JSON.stringify({ userId: 'stu_navigation107' }));
+    sb.localStore.setItem('open_id', 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa');
+    await sb.api.boot();
+  };
+
+  {
+    let firstLeafCalls = 0;
+    let resolveOldFirst;
+    let resolveOldSecond;
+    const oldFirst = new Promise((resolve) => { resolveOldFirst = resolve; });
+    const oldSecond = new Promise((resolve) => { resolveOldSecond = resolve; });
+    const score = (scorePct) => new MockResponse({ code: 0, data: { state: { state: 1, score_pct: scorePct } } });
+    const sb = loadContentSandbox({
+      fastTimers: true,
+      hash: startRoute,
+      fetch: async (input) => {
+        const url = String(input);
+        if (url.includes('/progress/v2/') && url.includes('u1g101')) {
+          firstLeafCalls++;
+          return firstLeafCalls === 1 ? oldFirst : score(0.96);
+        }
+        if (url.includes('/progress/v2/') && url.includes('u1g102')) return oldSecond;
+        return new MockResponse({}, { status: 404 });
+      }
+    });
+    try {
+      await boot(sb);
+      const { api } = sb;
+      api.writeCourseScanCache({ course, ts: Date.now(), items: [
+        { leaf: 'u1g101', done: true, score: 82 },
+        { leaf: 'u1g102', done: true, score: 81 }
+      ] });
+      const oldSync = api.syncCourseScanIncremental({ leaves: ['u1g101', 'u1g102'] });
+      assert.strictEqual(firstLeafCalls, 1);
+      await api.syncCourseScanIncremental({ leaves: ['u1g101'] });
+      assert.strictEqual(api.readCourseScanCache(course).items[0].score, 96);
+      resolveOldFirst(score(0.72));
+      resolveOldSecond(score(0.95));
+      await oldSync;
+      assert.deepStrictEqual(plain(api.readCourseScanCache(course).items.map((item) => item.score)), [96, 95]);
+    } finally {
+      sb.cleanup();
+    }
+  }
+
+  {
+    const courseTree = { units: [
+      { id: 'u1', name: 'Unit 1', children: [
+        { id: 'u1g10', name: 'Practice', children: [{ id: 'u1g101', role: 'group', name: 'Exercise 1' }] }
+      ] },
+      { id: 'u2', name: 'Unit 2', children: [
+        { id: 'u2g10', name: 'Practice', children: [{ id: 'u2g101', role: 'group', name: 'Exercise 2' }] },
+        { id: 'u2g20', name: 'Review', children: [{ id: 'u2g201', role: 'group', name: 'Exercise 3' }] }
+      ] }
+    ] };
+    let holdTree = false;
+    let markPassed = false;
+    let resumeTree;
+    const sb = loadContentSandbox({
+      fastTimers: true,
+      hash: startRoute,
+      fetch: async (input) => {
+        const url = String(input);
+        if (url.includes('/course/api/course/')) {
+          if (holdTree) await new Promise((resolve) => { resumeTree = resolve; });
+          return new MockResponse(courseTree);
+        }
+        if (url.includes('/course/api/v2/course_progress/')) {
+          return new MockResponse({ rt: { leafs: {
+            u2g101: { state: { perm: 1, pass: markPassed ? '1' : 0 } },
+            u2g201: { state: { perm: 1, pass: 0 } }
+          } } });
+        }
+        return new MockResponse({}, { status: 404 });
+      }
+    });
+    try {
+      await boot(sb);
+      const { api, win } = sb;
+      const beforePass = await api.collectCourseSections(course, { forceRefresh: true });
+      assert.strictEqual(api.pickNextSequentialUnlockedLeaf(beforePass, 'u1g101').item.leaf, 'u2g101');
+      markPassed = true;
+      const afterPass = await api.collectCourseSections(course, { forceRefresh: true });
+      assert.strictEqual(afterPass.items.find((item) => item.leaf === 'u2g101').done, true);
+      assert.strictEqual(api.pickNextSequentialUnlockedLeaf(afterPass, 'u1g101').item.leaf, 'u2g201');
+
+      holdTree = true;
+      const pendingJump = api.tryRefreshProgressAndJumpNextSection({ silentToast: true, allowBottomArrow: false });
+      assert.strictEqual(typeof resumeTree, 'function');
+      const manuallySelectedRoute = route('u2', 'u2g555');
+      win.location.hash = manuallySelectedRoute;
+      resumeTree();
+      const result = await pendingJump;
+      assert.strictEqual(result.jumped, false);
+      assert.strictEqual(win.location.hash, manuallySelectedRoute);
+    } finally {
+      sb.cleanup();
+    }
+  }
+
+  {
+    const sb = loadContentSandbox({ fastTimers: true, hash: startRoute });
+    try {
+      const { api, doc, h } = sb;
+      const video = h('video', { class: 'vjs-tech', rect: { left: 10, top: 10, width: 200, height: 120 } });
+      let playbackAllowed = false;
+      let playerEnded = false;
+      let currentTime = 0;
+      let dispatchedEndEvents = 0;
+      Object.defineProperties(video, {
+        duration: { value: 120 },
+        paused: { value: true },
+        ended: { get: () => playerEnded },
+        currentTime: {
+          get: () => currentTime,
+          set: (value) => {
+            if (!playbackAllowed) throw new Error('播放器拒绝定位');
+            currentTime = value;
+          }
+        }
+      });
+      video.play = () => {
+        if (!playbackAllowed) return Promise.reject(new Error('播放器拒绝播放'));
+        if (currentTime > 0) {
+          currentTime = video.duration;
+          playerEnded = true;
+        }
+        return Promise.resolve();
+      };
+      video.addEventListener('ended', () => { dispatchedEndEvents++; });
+      doc.body.appendChild(video);
+      await boot(sb);
+      api.writeCourseScanCache({ course, ts: Date.now(), items: [
+        { leaf: 'u1g101', nonScoring: true, done: false, score: null }
+      ] });
+      assert.strictEqual(await api.seekCourseVideoToEnd({ fromContinuous: true }), false);
+      assert.strictEqual(currentTime, 0);
+      assert.strictEqual(api.readCourseScanCache(course).items[0].done, false);
+      playbackAllowed = true;
+      assert.strictEqual(await api.seekCourseVideoToEnd({ fromContinuous: true }), true);
+      assert.strictEqual(currentTime, video.duration);
+      assert.strictEqual(api.readCourseScanCache(course).items[0].done, true);
+      assert.strictEqual(dispatchedEndEvents, 0, '扩展不应代替播放器发出 ended 事件');
+    } finally {
+      sb.cleanup();
+    }
+  }
+});
+
+test('103.voice_clone_quota_backend: 仅已授权的设置页按保存空间查询官方额度并拒绝过时结果', async () => {
+  const model = 'qwen-audio-3.1-tts-flash';
+  const workspaceId = 'ws-quota-alpha';
+  const otherWorkspaceId = 'ws-quota-beta';
+  const regionId = 'cn-beijing';
+  const settings = { id: 'ext-test-id', url: 'chrome-extension://ext-test-id/ai-settings.html#voice-clone-details' };
+  const course = { id: 'ext-test-id', url: 'https://ucontent.unipus.cn/_utalk2_default/pc.html' };
+  const checkedAt = Date.now();
+  const quota = { remaining: 0, total: 1000000, unit: 'tokens', expiresAt: '2027-01-01T00:00:00.000Z' };
+  const bg = loadBackgroundSandbox();
+  const { chromeMock, listeners } = bg;
+  const contains = chromeMock.permissions.contains;
+  const calls = [];
+  let hasNativePermission = false;
+  let reply = (done) => done({ ok: true, quota: { ...quota, nativePrivate: 'test-only' }, checkedAt, nativePrivate: 'test-only' });
+  chromeMock.permissions.contains = (filter, done) => {
+    if (!filter.permissions?.includes('nativeMessaging')) return contains(filter, done);
+    if (done) done(hasNativePermission);
+    return Promise.resolve(hasNativePermission);
+  };
+  chromeMock.runtime.sendNativeMessage = (host, message, done) => {
+    calls.push({ host, message: plain(message) });
+    reply(done);
+  };
+  const dispatch = (message, sender = settings) => new Promise((resolve) => listeners.onMessage(message, sender, resolve));
+  const get = (patch = {}, sender = settings) => dispatch({ type: 'GET_VOICE_CLONE_FREE_QUOTA', model, workspaceId, regionId, ...patch }, sender);
+  const save = (id) => dispatch({ type: 'SET_VOICE_CLONE_CONFIG', config: { regionId, workspaceId: id, apiKey: 'sk-test-quota-secret-1111' } });
+  const assertDenied = async (request, code) => {
+    const result = await request;
+    assert.strictEqual(result?.ok, false);
+    assert.strictEqual(result.code, code);
+  };
+
+  assert.strictEqual((await save(workspaceId)).ok, true);
+  for (const sender of [course, { ...settings, url: 'chrome-extension://ext-test-id/onboarding.html' }, { ...settings, id: 'different-extension' }]) {
+    await assertDenied(get({}, sender), 'FORBIDDEN');
+  }
+  await assertDenied(get(), 'NATIVE_PERMISSION');
+  hasNativePermission = true;
+  await assertDenied(get({ regionId: 'ap-southeast-1' }), 'UNSUPPORTED_REGION');
+  await assertDenied(get({ model: 'qwen3-max' }), 'UNSUPPORTED_MODEL');
+  await assertDenied(get({ model: '__proto__' }), 'UNSUPPORTED_MODEL');
+  await assertDenied(get({ workspaceId: otherWorkspaceId }), 'INVALID_CONFIG');
+  assert.strictEqual(calls.length, 0, '拒绝的请求不得启动本地助手');
+
+  const zero = await get({}, { ...settings, origin: 'chrome-extension://ext-test-id', frameId: 3, tab: { id: 103, url: course.url } });
+  assert.strictEqual(zero.ok, true);
+  assert.deepStrictEqual(plain(zero.quota), quota, '官方返回 0 余额时应原样保留数值与单位');
+  assert.strictEqual(typeof zero.checkedAt, 'number');
+  assert.ok(!('nativePrivate' in zero), '本地助手的额外字段不得转发给界面');
+  assert.deepStrictEqual(calls.at(-1), {
+    host: 'cn.unipus_helper.bailian_quota',
+    message: { action: 'queryFreeQuota', model, workspaceId, regionId }
+  }, '仅允许向指定助手传递查询参数，保存的 API Key 不得外发');
+
+  reply = (done) => done({ ok: true, quota: null, checkedAt });
+  const absent = await get();
+  assert.strictEqual(absent.ok, true);
+  assert.strictEqual(absent.quota, null, '无免费额度记录不得伪装为 0 余额');
+
+  reply = (done) => done({ ok: true, quota: { ...quota, remaining: '0' }, checkedAt });
+  const unconfirmed = await get();
+  assert.strictEqual(unconfirmed.ok, true);
+  assert.strictEqual(unconfirmed.quota.remaining, null, '未经校验的余量不得伪装为 0 余额');
+
+  reply = (done) => done({ ok: false, code: 'WORKSPACE_MISMATCH', err: 'test private console error' });
+  const mismatch = await get();
+  assert.strictEqual(mismatch.code, 'WORKSPACE_MISMATCH');
+  assert.ok(!JSON.stringify(mismatch).includes('test private console error'));
+
+  reply = (done) => {
+    chromeMock.runtime.lastError = { message: 'Specified native messaging host not found.' };
+    try { done(undefined); } finally { chromeMock.runtime.lastError = null; }
+  };
+  await assertDenied(get(), 'HOST_UNAVAILABLE');
+
+  let release;
+  reply = (done) => { release = () => done({ ok: true, quota, checkedAt }); };
+  const countBeforeConcurrent = calls.length;
+  const pending = [get(), get()];
+  await delay(0);
+  assert.strictEqual(calls.length, countBeforeConcurrent + 1, '同一型号及空间的并发查询共用一条本地请求');
+  assert.strictEqual(typeof release, 'function');
+  hasNativePermission = false;
+  release();
+  await Promise.all(pending.map((request) => assertDenied(request, 'NATIVE_PERMISSION')));
+
+  hasNativePermission = true;
+  release = null;
+  const stale = get();
+  await delay(0);
+  assert.strictEqual(typeof release, 'function');
+  assert.strictEqual((await save(otherWorkspaceId)).ok, true);
+  release();
+  await assertDenied(stale, 'INVALID_CONFIG');
+});
+
+test('109.voice_clone_inactive_retry_and_cloud_list: 停用拦重试、临时密钥删除同步、跨页旧列表校验', async () => {
+  const model = 'qwen-audio-3.1-tts-flash';
+  const idFor = (suffix) => model + '-readaloud-' + suffix;
+  const oldVoice = idFor('old');
+  const outside = idFor('outside');
+  const workspaceId = 'ws-voice-audit';
+  const sender = { id: 'ext-test-id', url: 'chrome-extension://ext-test-id/ai-settings.html' };
+  const courseUrl = 'https://ucontent.unipus.cn/_utalk2_default/pc.html#/course';
+  const courseSender = { id: sender.id, url: courseUrl, tab: { id: 109, url: courseUrl }, frameId: 0 };
+  const clock = createFakeTimers();
+  let cloud = [oldVoice];
+  let speechRequests = 0;
+  let statusRequests = 0;
+  const provider = async (_url, opts) => {
+    const { input } = JSON.parse(opts.body);
+    if (input.action === 'list_voice') {
+      const start = input.page_index * input.page_size;
+      return new MockResponse({ output: { voice_list: cloud.slice(start, start + input.page_size).map(voice_id => ({ voice_id, target_model: model, status: 'OK' })) } });
+    }
+    if (input.action === 'delete_voice') {
+      cloud = cloud.filter(id => id !== input.voice_id);
+      return new MockResponse({ output: {} });
+    }
+    if (input.action === 'query_voice') {
+      statusRequests++;
+      return cloud.includes(input.voice_id) ? new MockResponse({ output: { status: 'OK' } })
+        : new MockResponse({ code: 'VoiceNotFound' }, { status: 404 });
+    }
+    speechRequests++;
+    return new MockResponse({ code: 'Throttling.RateQuota' }, { status: 429 });
+  };
+  const bg = loadBackgroundSandbox({ grantedOrigins: ['https://' + workspaceId + '.cn-beijing.maas.aliyuncs.com/*'], fetch: provider });
+  bg.ctx.setTimeout = clock.setTimeoutFn;
+  bg.ctx.clearTimeout = clock.clearTimeoutFn;
+  const dispatch = (msg, from = sender) => new Promise(resolve => bg.listeners.onMessage(msg, from, resolve));
+  const state = () => dispatch({ type: 'GET_VOICE_CLONE_CONFIG' });
+  const save = config => dispatch({ type: 'SET_VOICE_CLONE_CONFIG', config });
+  const flush = () => delay(0);
+  const tabs = [];
+  bg.chromeMock.runtime.sendMessage = (msg, cb) => {
+    tabs.forEach(handle => handle(msg));
+    if (cb) cb();
+  };
+  function mountTab() {
+    const { doc, h, createStorage } = createMockDom();
+    for (const [, tag, id] of readSource('ai-settings.html').matchAll(/<(\w+)[^<>]*\sid="(clone-[\w-]+)"/g)) doc.body.appendChild(h(tag, { id }));
+    const node = name => doc.getElementById('clone-' + name);
+    node('region').value = 'cn-beijing';
+    node('file').files = [];
+    node('audio').pause = () => {};
+    node('audio').load = () => {};
+    vm.runInNewContext(readSource('voice-clone.js'), {
+      document: doc, window: { confirm: () => true }, localStorage: createStorage(),
+      chrome: {
+        permissions: { request: async () => true },
+        runtime: {
+          sendMessage: (msg, cb) => dispatch(msg).then(res => { if (cb) cb(res); return res; }),
+          onMessage: { addListener: fn => tabs.push(fn) }
+        }
+      },
+      fetch: provider, FileReader: class {}, URL, AbortController, Blob, setTimeout, clearTimeout
+    });
+    return node;
+  }
+  const saved = await save({ regionId: 'cn-beijing', workspaceId, apiKey: 'sk-saved-fixture-1111', voices: [{ id: oldVoice, status: 'OK' }], activeVoiceId: oldVoice });
+  const pending = dispatch({ type: 'TTS', reqId: 'uncharged-retry', voice: oldVoice, text: 'Offline fixture.' }, courseSender);
+  await flush();
+  assert.strictEqual(speechRequests, 1);
+  assert.strictEqual((await save({ activeVoiceId: '' })).activeVoiceId, '');
+  clock.advance(1500);
+  assert.strictEqual((await pending).ok, false);
+  assert.strictEqual(speechRequests, 1, '停用后不应尝试第二次计费合成');
+  await save({ activeVoiceId: oldVoice });
+
+  const a = mountTab();
+  const b = mountTab();
+  await flush();
+  b('refresh').click();
+  await flush();
+  assert.ok(b('voice').querySelectorAll('option').some(option => option.value === oldVoice));
+  a('key').value = 'sk-temporary-fixture-2222';
+  a('key').dispatchEvent({ type: 'input' });
+  a('refresh').click();
+  await flush();
+  a('voice').value = oldVoice;
+  a('delete').click();
+  a('confirm-modal').close('confirm');
+  await flush();
+  const deleted = await state();
+  assert.strictEqual(deleted.activeVoiceId, '');
+  assert.strictEqual(deleted.keyMask, saved.keyMask, '临时密钥删除不得替换保存的密钥');
+  assert.ok(!deleted.voices.some(voice => voice.id === oldVoice));
+  assert.ok(!b('voice').querySelectorAll('option').some(option => option.value === oldVoice));
+  const rejected = await save({ expectedRevision: deleted.revision, fromCloudList: true, upsertVoice: { id: oldVoice, status: 'OK' }, activeVoiceId: oldVoice });
+  assert.strictEqual(rejected.code, 'VOICE_NOT_AVAILABLE');
+
+  const firstFifty = Array.from({ length: 50 }, (_, i) => idFor('voice' + i));
+  cloud = firstFifty.concat(outside);
+  b('refresh').click();
+  await flush();
+  b('voice').value = outside;
+  b('voice').dispatchEvent({ type: 'change' });
+  b('use-synth').click();
+  await flush();
+  const activated = await state();
+  assert.strictEqual(activated.activeVoiceId, outside, '通过云端核验的第 51 个音色仍可启用');
+  assert.strictEqual(activated.totalVoiceCount, 51);
+  assert.strictEqual(statusRequests, 1);
+});
+
+test('104.voice_clone_quota_settings: 查询授权、型号切换、余额为零与当前空间状态', async () => {
+  const baseModel = 'qwen-audio-3.1-tts-flash';
+  const nextModel = 'qwen-audio-3.1-tts-plus';
+  const workspaceId = 'ws-quota-alpha';
+  const { doc, h, createStorage } = createMockDom();
+  const details = h('details', { id: 'voice-clone-details' });
+  doc.body.appendChild(details);
+  for (const [, tag, id] of readSource('ai-settings.html').matchAll(/<(\w+)[^<>]*\sid="(clone-[\w-]+)"/g)) {
+    details.appendChild(h(tag, { id }));
+  }
+  const node = (name) => doc.getElementById('clone-' + name);
+  const status = () => node('quota-status').textContent;
+  const refresh = node('quota-refresh');
+  assert.ok(refresh && node('quota-status'), '克隆设置应提供额度状态和手动查询入口');
+
+  node('region').value = 'cn-beijing';
+  for (const model of [baseModel, nextModel]) node('model').appendChild(h('option', { value: model }, [model]));
+  node('model').value = baseModel;
+  node('file').files = [];
+  node('audio').pause = () => {};
+  node('audio').load = () => {};
+
+  const timer = createFakeTimers(Date.parse('2026-12-02T01:00:00.000Z'));
+  const setting = {
+    ok: true, configured: true, hasKey: true, hostGranted: true,
+    keyMask: 'sk-q***1111', regionId: 'cn-beijing', workspaceId, revision: 1, voices: [], readyVoices: []
+  };
+  const requests = [];
+  const permissionRequests = [];
+  const onPermissionsRemoved = [];
+  let granted = false;
+  let dispatchingClick = false;
+  const listeners = new Map();
+  const win = {
+    addEventListener: (type, handler) => {
+      if (!listeners.has(type)) listeners.set(type, []);
+      listeners.get(type).push(handler);
+    }
+  };
+  win.top = win;
+  win.parent = win;
+  const quotaReply = (remaining, unit = 'tokens', expiresAt = '2027-01-01') => ({
+    ok: true,
+    quota: { remaining, total: 1000000, unit, expiresAt },
+    checkedAt: timer.getNow()
+  });
+  vm.runInNewContext(readSource('voice-clone.js'), {
+    document: doc, window: win,
+    location: { search: '', hash: '' }, URLSearchParams,
+    localStorage: createStorage(),
+    chrome: {
+      permissions: {
+        contains: (_permissions, cb) => { if (cb) cb(granted); return Promise.resolve(granted); },
+        onRemoved: { addListener: (fn) => onPermissionsRemoved.push(fn) },
+        request: (permission, cb) => {
+          assert.ok(dispatchingClick, '请求可选浏览器权限须在该点击的同步调用栈内发起');
+          permissionRequests.push(plain(permission));
+          granted = true;
+          if (cb) cb(true);
+          return Promise.resolve(true);
+        }
+      },
+      runtime: {
+        id: 'ext-test-id',
+        sendMessage: (message, cb) => {
+          if (message.type === 'GET_VOICE_CLONE_FREE_QUOTA') {
+            requests.push({ message: plain(message), resolve: cb });
+          } else if (message.type === 'GET_VOICE_CLONE_CONFIG') cb(setting);
+          else cb({ ok: true });
+        }
+      }
+    },
+    FileReader: class {},
+    fetch: () => { throw new Error('额度查询不得向语音接口发送请求'); },
+    URL: { createObjectURL: () => '', revokeObjectURL: () => {} },
+    Date: timer.DateProxy, setTimeout: timer.setTimeoutFn, clearTimeout: timer.clearTimeoutFn,
+    setInterval: timer.setIntervalFn, clearInterval: timer.clearIntervalFn
+  }, { filename: 'voice-clone.js' });
+
+  const settle = () => delay(0);
+  const expand = (open) => { details.open = open; details.dispatchEvent({ type: 'toggle' }); };
+  const refreshClick = () => {
+    dispatchingClick = true;
+    try { refresh.dispatchEvent({ type: 'click', isTrusted: true }); } finally { dispatchingClick = false; }
+  };
+  await settle();
+  assert.strictEqual(node('workspace').value, workspaceId, '载入已保存的克隆空间后才具备查询条件');
+  expand(true);
+  await settle();
+  assert.strictEqual(requests.length, 0, '打开面板不会代用户申请授权或查询');
+  assert.strictEqual(permissionRequests.length, 0);
+  refreshClick();
+  await settle();
+  assert.deepStrictEqual(permissionRequests, [{ permissions: ['nativeMessaging'] }]);
+  assert.strictEqual(requests.length, 1);
+  assert.deepStrictEqual(requests[0].message, {
+    type: 'GET_VOICE_CLONE_FREE_QUOTA', model: baseModel, regionId: 'cn-beijing', workspaceId
+  });
+
+  node('model').value = nextModel;
+  node('model').dispatchEvent({ type: 'change' });
+  await settle();
+  requests[0].resolve(quotaReply(876543));
+  await settle();
+  assert.doesNotMatch(status().replace(/[\s,，]/g, ''), /876543/, '旧型号晚回的余额不得显示到新型号');
+  const next = requests.find((item) => item.message.model === nextModel);
+  assert.ok(next, '授权后切换型号自动请求当前型号的额度');
+  next.resolve(quotaReply(0, 'characters'));
+  await settle();
+  const zero = status();
+  assert.match(zero, /剩余\s+0\b/);
+  assert.match(zero, /字符|字|characters/);
+  assert.match(zero, /到期|有效期/);
+  assert.match(zero, /查询|更新/);
+
+  refreshClick();
+  await settle();
+  assert.strictEqual(permissionRequests.length, 1, '已有授权时无需再次弹窗');
+  requests.at(-1).resolve({ ok: true, quota: null, checkedAt: timer.getNow() });
+  await settle();
+  assert.match(status(), /未返回.*额度记录/, '服务端无记录与官方 0 余额必须区分');
+
+  refreshClick();
+  await settle();
+  const expiredRequest = requests.at(-1);
+  expiredRequest.resolve(quotaReply(234567, 'characters', '2026-01-01'));
+  await settle();
+  assert.match(status(), /已过期|已到期/);
+  assert.doesNotMatch(status().replace(/[\s,，]/g, ''), /剩余234567/, '过期额度不能作为可用的正数余额显示');
+
+  refreshClick();
+  await settle();
+  requests.at(-1).resolve({ ok: false, code: 'HOST_UNAVAILABLE' });
+  await settle();
+  assert.match(status(), /本机额度助手/);
+  assert.strictEqual(node('quota-details').hidden, false, '没有本机助手时应展示连接说明');
+
+  const beforeRetry = requests.length;
+  timer.advance(60000);
+  await settle();
+  assert.strictEqual(requests.length, beforeRetry + 1, '面板打开时查询失败应按周期自动重试');
+  const expiryReply = quotaReply(345678, 'characters', '2026-12-02');
+  expiryReply.quota.expired = true;
+  requests.at(-1).resolve(expiryReply);
+  await settle();
+  assert.match(status(), /已到期/, '本机助手已确认的当日到期优先于日期推算');
+  assert.doesNotMatch(status().replace(/[\s,，]/g, ''), /剩余345678/);
+
+  timer.advance(60000);
+  await settle();
+  assert.strictEqual(requests.length, beforeRetry + 2, '成功结果也应按周期更新');
+  requests.at(-1).resolve(quotaReply(8765, 'characters'));
+  await settle();
+  assert.match(status().replace(/[\s,，]/g, ''), /剩余8765/);
+
+  refreshClick();
+  await settle();
+  const oldWorkspaceRequest = requests.at(-1);
+  node('workspace').value = 'ws-quota-other';
+  node('workspace').dispatchEvent({ type: 'input' });
+  await settle();
+  oldWorkspaceRequest.resolve(quotaReply(456789, 'characters'));
+  await settle();
+  assert.doesNotMatch(status().replace(/[\s,，]/g, ''), /456789/, '改填业务空间时应清掉并忽略原空间余额');
+  assert.ok(requests.every(({ message }) => message.workspaceId === workspaceId), '未保存的新空间不可自动借旧登录查询');
+
+  node('workspace').value = workspaceId;
+  node('workspace').dispatchEvent({ type: 'input' });
+  await settle();
+  const permissionRace = requests.at(-1);
+  assert.notStrictEqual(permissionRace, oldWorkspaceRequest, '切回已保存空间后可重新请求额度');
+  granted = false;
+  for (const listener of onPermissionsRemoved) listener({ permissions: ['nativeMessaging'] });
+  permissionRace.resolve(quotaReply(567891, 'characters'));
+  await settle();
+  assert.doesNotMatch(status().replace(/[\s,，]/g, ''), /567891/, '授权在请求期间撤销，晚回结果不再显示');
+
+  node('region').value = 'ap-southeast-1';
+  node('region').dispatchEvent({ type: 'change' });
+  await settle();
+  expand(false);
+  const count = requests.length;
+  // Fake time is advanced without launching a browser or a real host.
+  timer.advance(2 * 60000);
+  await settle();
+  assert.strictEqual(requests.length, count, '非北京或折叠状态不应轮询余额');
+});
 
 async function main() {
   const onlyArg = process.argv.find((a) => a.startsWith('--only='));

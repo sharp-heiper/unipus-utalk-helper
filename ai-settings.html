@@ -402,7 +402,9 @@
       font-size: 12.5px;
       font-weight: 500;
       color: var(--fg-3);
-      white-space: nowrap;
+      white-space: normal;
+      max-width: 100%;
+      overflow-wrap: anywhere;
     }
 
     .input-wrap {
@@ -434,6 +436,15 @@
       box-shadow: 0 0 0 3px var(--accent-ring);
     }
 
+    .input:disabled,
+    .textarea:disabled,
+    .select:disabled,
+    .clone-select:disabled {
+      opacity: 0.65;
+      cursor: not-allowed;
+      background: var(--surface-card);
+    }
+
     .textarea {
       min-height: 84px;
       resize: vertical;
@@ -457,6 +468,11 @@
     .toggle-btn:hover {
       background: var(--surface-hover);
       color: var(--fg);
+    }
+
+    .toggle-btn:disabled {
+      opacity: 0.65;
+      cursor: not-allowed;
     }
 
     .toggle-btn:focus-visible {
@@ -576,6 +592,8 @@
       display: inline-flex;
       align-items: center;
       gap: 8px;
+      flex: 1 1 auto;
+      min-width: 0;
     }
 
     .adv-chevron {
@@ -593,7 +611,16 @@
       font-size: 12px;
       font-weight: 500;
       color: var(--fg-3);
+      flex: 0 1 auto;
+      max-width: 44%;
+      overflow: hidden;
+      text-overflow: ellipsis;
       white-space: nowrap;
+    }
+
+    .adv-summary-hint.is-on {
+      color: var(--ok);
+      font-weight: 600;
     }
 
     .adv-body {
@@ -602,6 +629,43 @@
       display: flex;
       flex-direction: column;
       gap: 14px;
+    }
+
+    .stt-toggle-row {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      padding: 10px 13px;
+      border-radius: 10px;
+      border: 1px solid var(--border);
+      background: var(--surface);
+      font-size: 13.5px;
+      font-weight: 600;
+      color: var(--fg);
+      cursor: pointer;
+      user-select: none;
+      transition: background-color 0.15s, border-color 0.15s;
+    }
+
+    .stt-toggle-row:hover {
+      background: var(--surface-hover);
+      border-color: var(--border-strong);
+    }
+
+    .stt-toggle-row input[type="checkbox"] {
+      width: 16px;
+      height: 16px;
+      margin: 0;
+      flex: 0 0 auto;
+      accent-color: var(--accent);
+      cursor: pointer;
+    }
+
+    .stt-actions-row {
+      display: flex;
+      align-items: center;
+      flex-wrap: wrap;
+      gap: 10px;
     }
 
     .field-note {
@@ -694,6 +758,11 @@
 
     .btn:disabled {
       opacity: 0.65;
+      cursor: not-allowed;
+    }
+
+    body[data-ai-busy="true"] #ai-form .btn:disabled,
+    fieldset:disabled .btn:disabled {
       cursor: wait;
     }
 
@@ -956,9 +1025,24 @@
       font-size: 12.5px;
     }
 
+    :root.is-embedded .adv-summary-hint {
+      max-width: 38%;
+    }
+
     :root.is-embedded .adv-body {
       padding: 10px 11px 12px;
       gap: 10px;
+    }
+
+    :root.is-embedded .stt-toggle-row {
+      padding: 8px 10px;
+      font-size: 12.5px;
+      gap: 8px;
+    }
+
+    :root.is-embedded .stt-actions-row {
+      flex-direction: column;
+      align-items: stretch;
     }
 
     :root.is-embedded .actions-row {
@@ -1072,6 +1156,238 @@
       color: #ffffff;
     }
 
+    /* 声音克隆折叠区（与 AI / STT 配置完全一致的视觉体系） */
+    .clone-details {
+      margin-top: 2px;
+    }
+
+    .clone-fieldset {
+      display: flex;
+      flex-direction: column;
+      gap: 12px;
+      min-width: 0;
+      margin: 0;
+      padding: 14px;
+      border: 1px solid var(--border);
+      border-radius: 12px;
+      background: var(--surface);
+    }
+
+    .clone-subhead {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      font-size: 13px;
+      font-weight: 600;
+      color: var(--fg);
+    }
+
+    .clone-subhead-note {
+      font-size: 11.5px;
+      font-weight: 400;
+      color: var(--fg-3);
+      text-decoration: none;
+    }
+
+    a.clone-subhead-note:hover {
+      color: var(--accent-fg);
+      text-decoration: underline;
+    }
+
+    .clone-select {
+      width: 100%;
+      height: 38px;
+      padding: 0 10px;
+      border: 1px solid var(--border-strong);
+      border-radius: 9px;
+      background: var(--input-bg);
+      color: var(--fg);
+      font-size: 13.5px;
+      outline: none;
+      transition: border-color 0.15s, box-shadow 0.15s;
+    }
+
+    .clone-select:focus {
+      border-color: var(--accent);
+      box-shadow: 0 0 0 3px var(--accent-ring);
+    }
+
+    .clone-dropzone {
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+      padding: 12px;
+      border: 1.5px dashed var(--border-strong);
+      border-radius: 10px;
+      background: var(--surface-card);
+      transition: border-color 0.15s, background 0.15s;
+    }
+
+    .clone-dropzone[data-over="true"] {
+      border-color: var(--accent);
+      background: var(--accent-soft);
+    }
+
+    .clone-file-input {
+      width: 100%;
+      font-size: 12.5px;
+      color: var(--fg-2);
+    }
+
+    .clone-model-badges {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 6px;
+      align-items: center;
+    }
+
+    .clone-model-badges:empty {
+      display: none;
+    }
+
+    .clone-quota {
+      display: grid;
+      gap: 6px;
+      padding: 9px 10px;
+      border: 1px solid var(--border);
+      border-radius: 9px;
+      background: var(--surface-card);
+    }
+
+    .clone-quota-actions {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 6px 10px;
+    }
+
+    .clone-quota-actions .btn {
+      padding: 4px 8px;
+      font-size: 11.5px;
+    }
+
+    .clone-quota .field-note {
+      overflow-wrap: anywhere;
+    }
+
+    .clone-quota .field-note[data-error="true"] {
+      color: var(--err);
+    }
+
+    .clone-quota-help summary {
+      cursor: pointer;
+    }
+
+    .model-badge {
+      display: inline-flex;
+      align-items: center;
+      padding: 2px 8px;
+      border-radius: 999px;
+      border: 1px solid var(--border);
+      background: var(--surface-card);
+      color: var(--fg-2);
+      font-size: 11.5px;
+      font-weight: 600;
+    }
+
+    .model-badge[data-tone="quality"] {
+      color: var(--accent-fg);
+      background: var(--accent-soft);
+      border-color: transparent;
+    }
+
+    .model-badge[data-tone="price"] {
+      color: var(--fg);
+    }
+
+    .clone-actions {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 8px;
+      align-items: center;
+    }
+
+    .clone-actions .btn {
+      height: 34px;
+      padding: 0 12px;
+      font-size: 12.5px;
+    }
+
+    .clone-actions .btn-danger {
+      margin-left: 0;
+    }
+
+    .clone-rename-row {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 8px;
+      align-items: center;
+      padding: 10px;
+      border-radius: 10px;
+      border: 1px solid var(--border);
+      background: var(--surface-card);
+    }
+
+    .clone-rename-row .input {
+      flex: 1 1 160px;
+      min-width: 0;
+      height: 34px;
+      font-size: 13px;
+    }
+
+    .clone-status {
+      margin: 0;
+      padding: 8px 11px;
+      border-radius: 9px;
+      border: 1px solid var(--border);
+      background: var(--surface-card);
+      color: var(--fg-2);
+      font-size: 12.5px;
+      line-height: 1.5;
+      overflow-wrap: anywhere;
+    }
+
+    .clone-status:empty {
+      display: none;
+    }
+
+    .clone-status[data-error="true"] {
+      color: var(--err);
+      background: var(--err-bg);
+      border-color: var(--err-border);
+    }
+
+    .clone-result {
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+      padding: 10px 12px;
+      border-radius: 10px;
+      border: 1px solid var(--border);
+      background: var(--surface-card);
+    }
+
+    .clone-result audio {
+      width: 100%;
+      height: 36px;
+    }
+
+    .clone-download {
+      align-self: flex-start;
+      text-decoration: none;
+    }
+
+    :root.is-embedded .clone-fieldset {
+      padding: 11px;
+      gap: 10px;
+    }
+
+    :root.is-embedded .clone-actions .btn {
+      width: auto;
+      flex: 1 1 auto;
+    }
+
     @media (forced-colors: active) {
       .confirm-dialog,
       .confirm-dialog-btn {
@@ -1092,7 +1408,8 @@
       .input,
       .textarea,
       .select,
-      .toggle-btn {
+      .toggle-btn,
+      .stt-toggle-row {
         border: 1px solid CanvasText;
       }
 
@@ -1115,7 +1432,7 @@
       </div>
       <div class="head-text">
         <h1 class="head-title" id="head-title">AI 辅助接口配置</h1>
-        <p class="head-sub">选服务商、填 API Key 两步即可使用；支持自定义接口与本地 Ollama</p>
+        <p class="head-sub">选服务商、填自备 API Key 两步即可使用；支持自定义接口与本地 Ollama</p>
       </div>
       <div class="head-right">
         <button type="button" class="theme-btn" id="btn-theme-toggle" aria-label="切换深色 / 浅色外观" aria-pressed="false" title="切换深色 / 浅色外观">
@@ -1134,7 +1451,7 @@
             <path d="M12 3a6 6 0 0 0 9 9 9 9 0 1 1-9-9Z"/>
           </svg>
         </button>
-        <span class="version-badge" id="version-badge">v3.5.12</span>
+        <span class="version-badge" id="version-badge">v3.6.0</span>
       </div>
     </header>
 
@@ -1162,11 +1479,11 @@
       <form class="form-grid" id="ai-form" novalidate>
         <div class="field">
           <label class="field-label" for="input-api-key">
-            <span><span class="step-badge">2</span><span>填写 API Key</span></span>
+            <span><span class="step-badge">2</span><span>填写自备 API Key</span></span>
             <span class="field-hint" id="key-hint">仅存本机扩展隔离缓存，本地 Ollama 可留空</span>
           </label>
           <div class="input-wrap">
-            <input type="password" class="input" id="input-api-key" autocomplete="off" spellcheck="false" placeholder="粘贴你的 API Key（如 sk-...）">
+            <input type="password" class="input" id="input-api-key" autocomplete="off" spellcheck="false" placeholder="粘贴你的自备 API Key（如 sk-...）">
             <button type="button" class="toggle-btn" id="btn-toggle-key" aria-pressed="false">显示</button>
           </div>
         </div>
@@ -1215,6 +1532,74 @@
           </div>
         </details>
 
+        <details class="adv-details" id="stt-details">
+          <summary class="adv-summary">
+            <span class="adv-summary-left"><span class="adv-chevron" aria-hidden="true">▸</span><span>听力音频自动转写（可选 · 解决无原文听力题）</span></span>
+            <span class="adv-summary-hint" id="stt-status-hint">未开启</span>
+          </summary>
+          <div class="adv-body">
+            <label class="stt-toggle-row" for="input-stt-enabled">
+              <input type="checkbox" id="input-stt-enabled">
+              <span>开启听力音频自动转写（遇无原文听力题自动静音抓音并转写为文字）</span>
+            </label>
+
+            <div class="field">
+              <span class="field-label">
+                <span>转写服务预设</span>
+                <span class="field-hint">不开启则完全不影响上方主配置保存</span>
+              </span>
+              <div class="preset-grid" id="stt-preset-grid">
+                <button type="button" class="preset-chip" data-stt-preset="siliconflow">硅基流动（免费直连）</button>
+                <button type="button" class="preset-chip" data-stt-preset="groq">Groq（免费高配额）</button>
+                <button type="button" class="preset-chip" data-stt-preset="reuse_main">复用主 AI 密钥</button>
+                <button type="button" class="preset-chip" data-stt-preset="openai_stt">OpenAI 转写</button>
+                <button type="button" class="preset-chip" data-stt-preset="qwen_stt">通义千问转写</button>
+                <button type="button" class="preset-chip" data-stt-preset="local_whisper">本地 Whisper</button>
+                <button type="button" class="preset-chip" data-stt-preset="custom">自定义</button>
+              </div>
+              <div class="perm-row">
+                <span class="perm-badge" id="stt-perm-badge">未开启听力转写，保存主配置时不会校验或申请转写域名</span>
+              </div>
+              <p class="local-note" id="stt-local-note" hidden>
+                提示：本地 Whisper 服务（默认 <code>http://localhost:8000/v1</code>）通常无需填写自备 API Key。
+              </p>
+            </div>
+
+            <div class="form-row-2col">
+              <div class="field">
+                <label class="field-label" for="input-stt-base-url">
+                  <span>转写接口地址（Base URL）</span>
+                  <span class="field-hint">支持 /v1 或 /audio/transcriptions</span>
+                </label>
+                <input type="text" class="input" id="input-stt-base-url" autocomplete="off" spellcheck="false" placeholder="https://api.siliconflow.cn/v1">
+              </div>
+              <div class="field">
+                <label class="field-label" for="input-stt-model">
+                  <span>转写模型名称（Model）</span>
+                </label>
+                <input type="text" class="input" id="input-stt-model" autocomplete="off" spellcheck="false" placeholder="FunAudioLLM/SenseVoiceSmall">
+              </div>
+            </div>
+
+            <div class="field">
+              <label class="field-label" for="input-stt-api-key">
+                <span>转写自备 API Key</span>
+                <span class="field-hint" id="stt-key-hint">仅存本机扩展隔离缓存，本地 Whisper 可留空</span>
+              </label>
+              <div class="input-wrap">
+                <input type="password" class="input" id="input-stt-api-key" autocomplete="off" spellcheck="false" placeholder="粘贴转写自备 API Key（如 sk-...）">
+                <button type="button" class="toggle-btn" id="btn-toggle-stt-key" aria-pressed="false">显示</button>
+              </div>
+            </div>
+
+            <p class="field-note" id="stt-mode-note">独立转写接口（兼容 OpenAI <code>/audio/transcriptions</code>）：硅基流动（SenseVoiceSmall）与 Groq（Whisper Large V3 Turbo）均支持自备 API Key 免费调用；选「复用主 AI 密钥」时可填 <code>multimodal</code> 对多模态模型音频直传，或填同源转写模型如 <code>whisper-1</code>。</p>
+
+            <div class="stt-actions-row">
+              <button type="button" class="btn btn-secondary" id="btn-test-stt">测试音频转写</button>
+            </div>
+          </div>
+        </details>
+
         <div class="actions-row">
           <button type="button" class="btn btn-primary" id="btn-save">授权域名并保存</button>
           <button type="button" class="btn btn-secondary" id="btn-test">测试连接</button>
@@ -1225,6 +1610,151 @@
 
       <div class="status-box" id="status-box" role="status" aria-live="polite" hidden></div>
 
+      <details class="adv-details clone-details" id="voice-clone-details">
+        <summary class="adv-summary">
+          <span class="adv-summary-left"><span class="adv-chevron" aria-hidden="true">▸</span><span>声音克隆与朗读试听（可选 · 免录音与自由口语自定义音色）</span></span>
+          <span class="adv-summary-hint" id="clone-summary-hint">未配置</span>
+        </summary>
+        <div class="adv-body">
+          <fieldset class="clone-fieldset" id="clone-connection">
+            <div class="clone-subhead">
+              <span>1. 百炼连接配置</span>
+              <a class="clone-subhead-note" href="https://help.aliyun.com/zh/model-studio/voice-cloning-user-guide" target="_blank" rel="noopener noreferrer">百炼音色复刻文档 ↗</a>
+            </div>
+            <div class="form-row-2col">
+              <div class="field">
+                <label class="field-label" for="clone-region"><span>地域</span></label>
+                <select class="clone-select" id="clone-region">
+                  <option value="cn-beijing">华北 2（北京）</option>
+                  <option value="ap-southeast-1">新加坡</option>
+                </select>
+              </div>
+              <div class="field">
+                <label class="field-label" for="clone-workspace"><span>业务空间 ID</span></label>
+                <input class="input" id="clone-workspace" type="text" maxlength="63" spellcheck="false" autocomplete="off" placeholder="ws-… 或 llm-…">
+              </div>
+            </div>
+            <div class="field">
+              <label class="field-label" for="clone-key">
+                <span>百炼 API Key</span>
+                <span class="field-hint">仅存本机扩展隔离缓存，不暴露给网页</span>
+              </label>
+              <div class="input-wrap">
+                <input class="input" id="clone-key" type="password" spellcheck="false" autocomplete="off" aria-describedby="clone-key-note" placeholder="粘贴该地域的百炼 API Key（如 sk-...）">
+                <button type="button" class="toggle-btn" id="clone-toggle-key" aria-pressed="false">显示</button>
+              </div>
+            </div>
+            <label class="stt-toggle-row" for="clone-remember">
+              <input id="clone-remember" type="checkbox" checked>
+              <span>保存密钥与音色列表到扩展后台（供免录音与自由口语调用，不暴露给网页）</span>
+            </label>
+            <div class="clone-actions">
+              <button type="button" class="btn btn-secondary" id="clone-sync">保存连接并刷新音色</button>
+              <button type="button" class="btn btn-danger" id="clone-clear-saved" disabled>清除已保存密钥</button>
+            </div>
+            <p class="clone-status" id="clone-sync-status" role="status" aria-live="polite"></p>
+            <p class="field-note" id="clone-key-note">未勾选保存时，密钥仅在当前页临时使用。语音合成按百炼用量计费，在 Unipus 侧栏可随时切回免费 Edge 音色。</p>
+          </fieldset>
+
+          <fieldset class="clone-fieldset" id="clone-enrollment">
+            <div class="clone-subhead">
+              <span>2. 上传样本创建音色</span>
+              <span class="clone-subhead-note">支持拖拽 WAV / MP3 / M4A</span>
+            </div>
+            <div class="clone-dropzone" id="clone-drop">
+              <label class="field-label" for="clone-file">
+                <span>参考录音</span>
+                <span class="field-hint">最长 60 秒 · 最大 10 MB · 推荐 10–20 秒清晰单人朗读</span>
+              </label>
+              <input class="clone-file-input" id="clone-file" type="file" accept=".wav,.mp3,.m4a" aria-describedby="clone-file-note">
+              <p class="field-note" id="clone-file-note">可点击选择，也可直接把录音文件拖到这个虚线框里。</p>
+            </div>
+            <div class="field">
+              <label class="field-label" for="clone-model"><span>克隆模型</span></label>
+              <select class="clone-select" id="clone-model" aria-describedby="clone-model-note">
+                <optgroup label="Qwen-Audio-TTS 系列">
+                  <option value="qwen-audio-3.1-tts-flash">Qwen 3.1 TTS Flash · 极速均衡 · ¥1.5/¥12 百万Token（默认）</option>
+                  <option value="qwen-audio-3.1-tts-plus">Qwen 3.1 TTS Plus · 高音质 · ¥1.4/万字（待实测）</option>
+                  <option value="qwen-audio-3.0-tts-flash">Qwen 3.0 TTS Flash · 轻量经济 · ¥1.0/万字（待实测）</option>
+                  <option value="qwen-audio-3.0-tts-plus">Qwen 3.0 TTS Plus · 高音质上代 · ¥1.4/万字（待实测）</option>
+                </optgroup>
+                <optgroup label="CosyVoice 系列">
+                  <option value="cosyvoice-v3.5-flash">CosyVoice v3.5 Flash · 最新高性价比 · ¥0.8/万字（待实测）</option>
+                  <option value="cosyvoice-v3.5-plus">CosyVoice v3.5 Plus · 最新高拟真 · ¥1.5/万字（待实测）</option>
+                  <option value="cosyvoice-v3-flash">CosyVoice v3 Flash · 流畅轻量 · ¥1.0/万字（待实测）</option>
+                  <option value="cosyvoice-v3-plus">CosyVoice v3 Plus · 高拟真上代 · ¥2.0/万字（待实测）</option>
+                  <option value="cosyvoice-v2">CosyVoice v2 · 经典稳定 · ¥2.0/万字（待实测）</option>
+                </optgroup>
+              </select>
+            </div>
+            <div class="clone-model-badges" id="clone-model-badges" aria-live="polite"></div>
+            <div class="clone-quota" id="clone-quota">
+              <div class="clone-quota-actions">
+                <strong class="clone-subhead">账号剩余免费额度</strong>
+                <button type="button" class="btn btn-secondary" id="clone-quota-refresh" aria-describedby="clone-quota-status" disabled>查看额度</button>
+                <a class="clone-subhead-note" id="clone-quota-console" href="https://bailian.console.aliyun.com/cn-beijing/costing-balance/free-quota" target="_blank" rel="noopener noreferrer">百炼控制台 ↗</a>
+              </div>
+              <p class="field-note" id="clone-quota-status" role="status" aria-live="polite">正在读取当前设置…</p>
+              <details class="clone-quota-help field-note" id="clone-quota-details" hidden>
+                <summary>连接本机额度助手</summary>
+                <p>在 Windows 版 Edge 中按安装包内的 <code>quota-helper/README.md</code> 注册助手，并用这一业务空间所属的百炼账号登录。</p>
+                <p id="clone-quota-extension-row" hidden>本扩展 ID <code id="clone-quota-extension-id"></code></p>
+              </details>
+            </div>
+            <p class="field-note" id="clone-model-note">上方价格和额度政策是参考说明。账号余额由百炼按分钟级更新。音色与创建时的模型强绑定，标「待实测」的模型须先在下方试听成功才可启用为口语音色。</p>
+            <div class="field">
+              <label class="field-label" for="clone-name">
+                <span>音色名称（可选）</span>
+                <span class="field-hint">仅本机显示，最多 20 字</span>
+              </label>
+              <input class="input" id="clone-name" type="text" maxlength="20" spellcheck="false" autocomplete="off" placeholder="例如：我的英音">
+            </div>
+            <label class="stt-toggle-row" for="clone-authorized">
+              <input id="clone-authorized" type="checkbox">
+              <span>我确认这是本人的录音，或已获得说话人的明确授权，并同意将样本上传至阿里云百炼</span>
+            </label>
+            <div class="clone-actions">
+              <button type="button" class="btn btn-primary" id="clone-create" disabled>上传并创建音色</button>
+            </div>
+            <p class="clone-status" id="clone-create-status" role="status" aria-live="polite"></p>
+          </fieldset>
+
+          <fieldset class="clone-fieldset" id="clone-speech">
+            <div class="clone-subhead">
+              <span>3. 朗读试听与口语音色启用</span>
+              <span class="clone-subhead-note">启用后用于免录音与 AI 自由口语</span>
+            </div>
+            <div class="field">
+              <label class="field-label" for="clone-voice"><span>我的音色</span></label>
+              <select class="clone-select" id="clone-voice"></select>
+            </div>
+            <div class="clone-actions">
+              <button type="button" class="btn btn-secondary" id="clone-refresh">刷新音色</button>
+              <button type="button" class="btn btn-primary" id="clone-use-synth" disabled>启用为口语音色</button>
+              <button type="button" class="btn btn-secondary" id="clone-rename" disabled>重命名</button>
+              <button type="button" class="btn btn-danger" id="clone-delete" disabled>删除音色</button>
+            </div>
+            <div class="clone-rename-row" id="clone-rename-row" hidden>
+              <input class="input" id="clone-rename-input" type="text" maxlength="20" spellcheck="false" autocomplete="off" placeholder="输入新名称（留空恢复默认 ID）">
+              <button type="button" class="btn btn-primary" id="clone-rename-save">保存名称</button>
+              <button type="button" class="btn btn-secondary" id="clone-rename-cancel">取消</button>
+            </div>
+            <div class="field">
+              <label class="field-label" for="clone-text"><span>试听朗读文本</span></label>
+              <textarea class="textarea" id="clone-text" rows="3" placeholder="例如 The best way to learn is to practice a little every day."></textarea>
+            </div>
+            <div class="clone-actions">
+              <button type="button" class="btn btn-primary" id="clone-synthesize" disabled>合成朗读</button>
+            </div>
+            <p class="clone-status" id="clone-status" role="status" aria-live="polite"></p>
+            <div class="clone-result" id="clone-result" hidden>
+              <audio id="clone-audio" controls aria-label="AI 合成朗读"></audio>
+              <a class="btn btn-secondary clone-download" id="clone-download" download="AI合成朗读.mp3">下载 MP3</a>
+            </div>
+          </fieldset>
+        </div>
+      </details>
+
       <section class="privacy-box" aria-label="隐私与安全说明">
         <h2 class="privacy-title">
           <svg viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
@@ -1234,7 +1764,7 @@
           <span>隐私与安全说明</span>
         </h2>
         <ul class="privacy-list">
-          <li><strong>本地扩展隔离存储与掩码回显</strong>：您的 API Key 仅以单条带版本原子记录保存在本机扩展隔离缓存（Cache API）中，<strong>绝不写入</strong> Unipus 网页的 <code>localStorage</code>，网页脚本与内容脚本均无法读取明文密钥；重新打开本设置页时默认仅回显密钥掩码占位（不回填明文），仅在更换密钥时才需重新输入。</li>
+          <li><strong>本地扩展隔离存储与掩码回显</strong>：您的主 AI 与听力转写（STT）自备 API Key 均仅以单条带版本原子记录保存在本机扩展隔离缓存（Cache API）中，<strong>绝不写入</strong> Unipus 网页的 <code>localStorage</code>，网页脚本与内容脚本均无法读取明文密钥；重新打开本设置页时默认仅回显密钥掩码占位（不回填明文），仅在更换密钥时才需重新输入。</li>
           <li><strong>直连自填接口、无第三方中转</strong>：所有 AI 请求仅由扩展后台服务直接发往您填写的接口地址，不经过任何第三方服务器中转。</li>
           <li><strong>最小权限按需授权、防竞态与单记录乐观锁保护</strong>：扩展仅在您点击「授权域名并保存」或「测试连接」时请求当前填写的单个目标域名；配置读完版本前锁定保存与清空，执行测试、保存或清空期间同样锁定表单并按点击瞬间快照发送；保存、清空与复用已保存密钥测连均校验配置版本乐观锁（<code>expectedRevision</code>），防止旧设置页误覆盖或误清空新配置（清空写入未读回核验通过时绝不误报成功）；可随时点击右侧红色按钮一键清空配置并撤销全部已授权的自定义 AI 域名（原有 Unipus 等 3 个核心域名不受影响）。</li>
           <li><strong>本地与服务端缓存（Prompt Cache）说明</strong>：扩展本地优先通过 7 天 / 160 条持久缓存拦截同题复访（不发请求）；发往服务端的单轮新题 System Prompt 约 120–832 tokens，而 OpenAI / Gemini / 通义千问 / Claude / 智谱 / 豆包等自动前缀缓存门槛多为 1024–4096 tokens（Claude 还需显式 <code>cache_control</code>），因此短题单轮看到「服务端缓存命中 0%」属厂商门槛机制；DeepSeek（64 token 门槛）如经中转站轮询上游也可能为 0%。扩展已兼容提取多厂商 <code>usage</code> 缓存字段。</li>
@@ -1266,6 +1796,20 @@
     </form>
   </dialog>
 
+  <dialog class="confirm-dialog" id="clone-confirm-modal" aria-labelledby="clone-confirm-title" closedby="any">
+    <div class="confirm-dialog-head">
+      <h2 class="confirm-dialog-title" id="clone-confirm-title">确认操作</h2>
+    </div>
+    <div class="confirm-dialog-body">
+      <p id="clone-confirm-body"></p>
+    </div>
+    <form method="dialog" class="confirm-dialog-foot">
+      <button type="submit" value="cancel" class="confirm-dialog-btn">取消</button>
+      <button type="submit" value="confirm" class="confirm-dialog-btn is-danger" id="clone-confirm-ok">确认</button>
+    </form>
+  </dialog>
+
   <script src="ai-settings.js"></script>
+  <script src="voice-clone.js"></script>
 </body>
 </html>

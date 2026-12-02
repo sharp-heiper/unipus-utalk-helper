@@ -96,6 +96,13 @@ function getReceiptWriteMethod(d) {
   return method === 'POST' || method === 'PUT' || method === 'PATCH' ? method : '';
 }
 
+function getWriteReceiptKind(path) {
+  if (PROGRESS_URL_RE.test(path) && !EXPLICIT_SUBMIT_VERB_RE.test(path)) return 'progress';
+  if (FINAL_SUBMIT_URL_RE.test(path)) return 'submit';
+  if (DRAFT_SAVE_URL_RE.test(path)) return 'save';
+  return 'other';
+}
+
 function recordSubmitRequestStart(d) {
   if (!getReceiptWriteMethod(d) || typeof d.requestId !== 'string' || !d.requestId || submitRequestStarts.has(d.requestId)) return;
   if (submitRequestStarts.size >= MAX_SUBMIT_REQUEST_STARTS) {
@@ -103,7 +110,15 @@ function recordSubmitRequestStart(d) {
   }
   const observedAt = Date.now();
   const startedAt = Number.isFinite(d.timeStamp) ? Math.min(observedAt, d.timeStamp) : observedAt;
-  submitRequestStarts.set(d.requestId, { tabId: d.tabId, startedAt: startedAt });
+  let url;
+  try { url = new URL(d.url); } catch (e) { return; }
+  const path = url.pathname;
+  submitRequestStarts.set(d.requestId, {
+    tabId: d.tabId,
+    startedAt: startedAt,
+    receiptKind: getWriteReceiptKind(path),
+    urlPathAndQuery: (path + url.search).slice(0, 240)
+  });
 }
 
 function recordSubmitReceipt(d, errText) {
@@ -138,11 +153,7 @@ function recordSubmitReceipt(d, errText) {
     pathOnly = String(d.url).slice(0, 120);
     urlPathAndQuery = String(d.url).split('#')[0].slice(0, 240);
   }
-  const isExplicitProgress = PROGRESS_URL_RE.test(pathOnly) && !EXPLICIT_SUBMIT_VERB_RE.test(pathOnly);
-  const isFinalSubmit = !isExplicitProgress && FINAL_SUBMIT_URL_RE.test(pathOnly);
-  const isDraftSave = !isExplicitProgress && !isFinalSubmit && DRAFT_SAVE_URL_RE.test(pathOnly);
-  const isProgressUpdate = isExplicitProgress || (!isFinalSubmit && !isDraftSave && PROGRESS_URL_RE.test(pathOnly));
-  const receiptKind = isFinalSubmit ? 'submit' : (isDraftSave ? 'save' : (isProgressUpdate ? 'progress' : 'other'));
+  const receiptKind = getWriteReceiptKind(pathOnly);
   list.push({
     path: pathOnly,
     urlPathAndQuery: urlPathAndQuery,
@@ -150,8 +161,8 @@ function recordSubmitReceipt(d, errText) {
     statusCode: statusCode,
     ok: !errText && statusCode >= 200 && statusCode < 400,
     receiptKind: receiptKind,
-    isSaveLike: isFinalSubmit || isDraftSave,
-    isSubmitLike: isFinalSubmit,
+    isSaveLike: receiptKind === 'submit' || receiptKind === 'save',
+    isSubmitLike: receiptKind === 'submit',
     error: errText ? String(errText).slice(0, 120) : '',
     requestId: requestId,
     startedAt: matchedStart ? matchedStart.startedAt : null,
@@ -177,7 +188,57 @@ function toBase64(u8) {
   for (let i = 0; i < u8.length; i += chunk) {
     s += String.fromCharCode.apply(null, u8.subarray(i, i + chunk));
   }
-  return btoa(s);
+  if (typeof btoa === 'function') {
+    return btoa(s);
+  }
+  const chars = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/';
+  let out = '';
+  for (let i = 0; i < u8.length; i += 3) {
+    const b0 = u8[i];
+    const has1 = i + 1 < u8.length;
+    const has2 = i + 2 < u8.length;
+    const b1 = has1 ? u8[i + 1] : 0;
+    const b2 = has2 ? u8[i + 2] : 0;
+    const n = (b0 << 16) | (b1 << 8) | b2;
+    out += chars[(n >> 18) & 63] + chars[(n >> 12) & 63] + (has1 ? chars[(n >> 6) & 63] : '=') + (has2 ? chars[n & 63] : '=');
+  }
+  return out;
+}
+
+function base64ToBytes(rawB64) {
+  let clean = String(rawB64 || '').trim();
+  const commaIdx = clean.indexOf(',');
+  if (clean.indexOf('data:') === 0 && commaIdx >= 0) {
+    clean = clean.slice(commaIdx + 1);
+  }
+  clean = clean.replace(/\s+/g, '');
+  if (!clean) return new Uint8Array(0);
+  if (typeof atob === 'function') {
+    const bin = atob(clean);
+    const out = new Uint8Array(bin.length);
+    for (let i = 0; i < bin.length; i++) out[i] = bin.charCodeAt(i);
+    return out;
+  }
+  const lookup = new Int16Array(256);
+  lookup.fill(-1);
+  const chars = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/';
+  for (let i = 0; i < chars.length; i++) lookup[chars.charCodeAt(i)] = i;
+  const len = clean.length;
+  const pad = clean.endsWith('==') ? 2 : (clean.endsWith('=') ? 1 : 0);
+  const outLen = Math.max(0, Math.floor((len * 3) / 4) - pad);
+  const out = new Uint8Array(outLen);
+  let p = 0;
+  for (let i = 0; i < len; i += 4) {
+    const c0 = lookup[clean.charCodeAt(i)] & 63;
+    const c1 = lookup[clean.charCodeAt(i + 1)] & 63;
+    const c2 = i + 2 < len && clean[i + 2] !== '=' ? (lookup[clean.charCodeAt(i + 2)] & 63) : 0;
+    const c3 = i + 3 < len && clean[i + 3] !== '=' ? (lookup[clean.charCodeAt(i + 3)] & 63) : 0;
+    const n = (c0 << 18) | (c1 << 12) | (c2 << 6) | c3;
+    if (p < outLen) out[p++] = (n >> 16) & 255;
+    if (p < outLen) out[p++] = (n >> 8) & 255;
+    if (p < outLen) out[p++] = n & 255;
+  }
+  return out;
 }
 
 /* ---------------- Edge 免费朗读（微软 TTS） ---------------- */
@@ -480,6 +541,956 @@ async function edgeTTSWithRetry(text, voice, rate, pitch, signal) {
     await wait(260);
     throwIfSignalAborted(signal);
     return edgeTTS(text, voice, rate, pitch, fallbackVer, signal);
+  }
+}
+
+/* ---------------- 阿里云百炼声音克隆（持久化托管 + 免录音统一 TTS 路由） ---------------- */
+const VOICE_CLONE_MODEL = 'qwen-audio-3.1-tts-flash';
+const VOICE_CLONE_PREFIX = 'readaloud';
+// stable：已有可用的请求格式；其余为待实测，须在克隆页试听成功后才进入免录音列表
+const VOICE_CLONE_MODELS = {
+  'qwen-audio-3.1-tts-flash': { stable: true, aigcTag: true, regions: ['cn-beijing', 'ap-southeast-1'] },
+  'qwen-audio-3.1-tts-plus': { stable: false, aigcTag: true, regions: ['cn-beijing', 'ap-southeast-1'] },
+  'qwen-audio-3.0-tts-flash': { stable: false, aigcTag: true, regions: ['cn-beijing', 'ap-southeast-1'] },
+  'qwen-audio-3.0-tts-plus': { stable: false, aigcTag: true, regions: ['cn-beijing', 'ap-southeast-1'] },
+  'cosyvoice-v3.5-flash': { stable: false, aigcTag: false, regions: ['cn-beijing'] },
+  'cosyvoice-v3.5-plus': { stable: false, aigcTag: false, regions: ['cn-beijing'] },
+  'cosyvoice-v3-flash': { stable: false, aigcTag: false, regions: ['cn-beijing', 'ap-southeast-1'] },
+  'cosyvoice-v3-plus': { stable: false, aigcTag: false, regions: ['cn-beijing', 'ap-southeast-1'] },
+  'cosyvoice-v2': { stable: false, aigcTag: false, regions: ['cn-beijing'] }
+};
+const VOICE_CLONE_MAX_VOICES = 50;
+const VOICE_CLONE_REGIONS = ['cn-beijing', 'ap-southeast-1'];
+const VOICE_CLONE_QUOTA_HOST = 'cn.unipus_helper.bailian_quota';
+const voiceCloneQuotaRequests = new Map();
+const VOICE_CLONE_STATES = { OK: 'OK', DEPLOYING: 'DEPLOYING', UNDEPLOYED: 'UNDEPLOYED' };
+const VOICE_CLONE_CFG_CACHE_URL = 'https://unipus-helper.local/voice-clone-config';
+const DEFAULT_VOICE_CLONE_CONFIG = {
+  regionId: 'cn-beijing',
+  workspaceId: '',
+  apiKey: '',
+  voices: [],
+  totalVoiceCount: 0,
+  activeVoiceId: '',
+  revision: 0,
+  updatedAt: 0
+};
+let voiceCloneCfgMem = null;
+let voiceCloneCfgWriteChain = Promise.resolve();
+let voiceCloneCfgVersion = 0;
+let voiceCloneCfgRevisionMem = null;
+
+function isVoiceCloneModelSupportedInRegion(model, regionId) {
+  const spec = VOICE_CLONE_MODELS[model];
+  return Boolean(spec && Array.isArray(spec.regions) && spec.regions.includes(regionId));
+}
+
+// 百炼音色 ID 形如「目标模型-前缀-随机串」，据此反查音色绑定的模型
+function voiceCloneModelOf(id) {
+  if (typeof id !== 'string' || !/^[A-Za-z0-9._-]+$/.test(id)) return '';
+  const models = Object.keys(VOICE_CLONE_MODELS);
+  for (let i = 0; i < models.length; i++) {
+    const prefix = models[i] + '-' + VOICE_CLONE_PREFIX + '-';
+    if (id.startsWith(prefix) && id.length > prefix.length) return models[i];
+  }
+  return '';
+}
+
+function isVoiceCloneId(id) {
+  return Boolean(voiceCloneModelOf(id));
+}
+
+function voiceCloneShortId(id) {
+  const model = voiceCloneModelOf(id);
+  return model ? id.slice((model + '-' + VOICE_CLONE_PREFIX + '-').length) : '';
+}
+
+function isVoiceCloneReadyItem(item) {
+  if (!item || item.status !== 'OK') return false;
+  const spec = VOICE_CLONE_MODELS[item.model || voiceCloneModelOf(item.id)];
+  return Boolean(spec) && (spec.stable || item.verified === true);
+}
+
+// 依据百炼官方 HTTP SpeechSynthesizer 文档：Qwen 与 CosyVoice 均将 text/voice/format 放在 input 对象内
+function buildCloneSpeechBody(model, text, voice) {
+  const spec = VOICE_CLONE_MODELS[model];
+  const input = { text: text, voice: voice, format: 'mp3' };
+  if (spec && spec.aigcTag) input.enable_aigc_tag = true;
+  return { model: model, input: input };
+}
+
+function sanitizeVoiceCloneRegion(val, fallback) {
+  const fb = VOICE_CLONE_REGIONS.includes(fallback) ? fallback : 'cn-beijing';
+  const s = typeof val === 'string' ? val.trim() : '';
+  return VOICE_CLONE_REGIONS.includes(s) ? s : fb;
+}
+
+function sanitizeVoiceCloneWorkspaceId(val, fallback) {
+  const fb = (typeof fallback === 'string' && /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/.test(fallback)) ? fallback : '';
+  if (typeof val !== 'string') return fb;
+  const s = val.trim().toLowerCase();
+  if (!s) return '';
+  // 纯数字是阿里云账号 ID，不是业务空间 ID
+  if (/^\d+$/.test(s)) return fb;
+  return /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/.test(s) ? s : fb;
+}
+
+function buildVoiceCloneOrigin(regionId, workspaceId) {
+  const r = sanitizeVoiceCloneRegion(regionId, '');
+  const ws = sanitizeVoiceCloneWorkspaceId(workspaceId, '');
+  if (!r || !ws) return '';
+  return 'https://' + ws + '.' + r + '.maas.aliyuncs.com';
+}
+
+function hasVoiceCloneQuotaPermission() {
+  return new Promise(function (resolve) {
+    try {
+      chrome.permissions.contains({ permissions: ['nativeMessaging'] }, function (granted) {
+        const failed = chrome.runtime.lastError;
+        resolve(!failed && granted === true);
+      });
+    } catch (e) {
+      resolve(false);
+    }
+  });
+}
+
+function normalizeVoiceCloneQuotaReply(reply) {
+  const unavailable = { ok: false, code: 'QUOTA_UNAVAILABLE' };
+  if (!reply || reply.ok !== true) {
+    const hostCodes = ['CONSOLE_LOGIN_REQUIRED', 'WORKSPACE_MISMATCH', 'HOST_UNAVAILABLE', 'CLI_NOT_FOUND'];
+    return hostCodes.includes(reply?.code) ? { ok: false, code: reply.code } : unavailable;
+  }
+  if (!Number.isSafeInteger(reply.checkedAt) || reply.checkedAt <= 0) return unavailable;
+  const checkedAt = reply.checkedAt;
+  if (reply.quota === null) return { ok: true, quota: null, checkedAt: checkedAt };
+  const row = reply.quota;
+  const count = function (value) { return Number.isSafeInteger(value) && value >= 0 ? value : null; };
+  const remaining = count(row?.remaining);
+  const total = count(row?.total);
+  if (!row || (remaining === null && total === null) || (total !== null && remaining > total)) return unavailable;
+  const unit = row.unit === 'characters' || row.unit === 'tokens' ? row.unit : null;
+  const rawExpiry = typeof row.expiresAt === 'string' ? row.expiresAt : '';
+  const expiryTime = Date.parse(rawExpiry);
+  const isoExpiry = Number.isFinite(expiryTime) ? new Date(expiryTime).toISOString() : null;
+  const expiresAt = /^\d{4}-\d{2}-\d{2}$/.test(rawExpiry)
+    ? (isoExpiry?.slice(0, 10) === rawExpiry ? rawExpiry : null) : isoExpiry;
+  return {
+    ok: true, checkedAt: checkedAt,
+    quota: Object.assign({ remaining: remaining, total: total, unit: unit, expiresAt: expiresAt },
+      row.expired === true ? { expired: true } : {})
+  };
+}
+
+function queryNativeVoiceCloneQuota(request) {
+  return new Promise(function (resolve) {
+    const timer = setTimeout(function () { resolve({ ok: false, code: 'QUOTA_UNAVAILABLE' }); }, 23000);
+    try {
+      chrome.runtime.sendNativeMessage(VOICE_CLONE_QUOTA_HOST, request, function (reply) {
+        clearTimeout(timer);
+        const failed = chrome.runtime.lastError;
+        resolve(failed ? { ok: false, code: 'HOST_UNAVAILABLE' } : normalizeVoiceCloneQuotaReply(reply));
+      });
+    } catch (e) {
+      clearTimeout(timer);
+      resolve({ ok: false, code: 'HOST_UNAVAILABLE' });
+    }
+  });
+}
+
+async function getVoiceCloneFreeQuota(msg) {
+  const { model, regionId } = msg;
+  if (regionId !== 'cn-beijing') return { ok: false, code: 'UNSUPPORTED_REGION' };
+  if (typeof model !== 'string' || !Object.prototype.hasOwnProperty.call(VOICE_CLONE_MODELS, model)) {
+    return { ok: false, code: 'UNSUPPORTED_MODEL' };
+  }
+  const workspaceId = sanitizeVoiceCloneWorkspaceId(msg.workspaceId, '');
+  if (!workspaceId) return { ok: false, code: 'INVALID_CONFIG' };
+  const matchesConnection = function (result) {
+    return result.ok && !!result.cfg.apiKey && result.cfg.regionId === regionId && result.cfg.workspaceId === workspaceId;
+  };
+  if (!matchesConnection(await readVoiceCloneConfig())) return { ok: false, code: 'INVALID_CONFIG' };
+  if (!await hasVoiceCloneQuotaPermission()) return { ok: false, code: 'NATIVE_PERMISSION' };
+  const key = workspaceId + '|' + model;
+  let pending = voiceCloneQuotaRequests.get(key);
+  if (!pending) {
+    pending = queryNativeVoiceCloneQuota({ action: 'queryFreeQuota', model: model, regionId: regionId, workspaceId: workspaceId })
+      .finally(function () { voiceCloneQuotaRequests.delete(key); });
+    voiceCloneQuotaRequests.set(key, pending);
+  }
+  const reply = await pending;
+  if (!matchesConnection(await readVoiceCloneConfig())) return { ok: false, code: 'INVALID_CONFIG' };
+  if (!await hasVoiceCloneQuotaPermission()) return { ok: false, code: 'NATIVE_PERMISSION' };
+  return reply;
+}
+
+function sanitizeVoiceCloneVoices(rawList, limit = VOICE_CLONE_MAX_VOICES) {
+  if (!Array.isArray(rawList)) return [];
+  const out = [];
+  const seen = new Set();
+  for (let i = 0; i < rawList.length && out.length < limit; i++) {
+    const item = rawList[i];
+    const id = typeof item === 'string'
+      ? item.trim()
+      : (item && typeof item === 'object' ? String(item.id || item.voice_id || '').trim() : '');
+    if (!isVoiceCloneId(id) || seen.has(id)) continue;
+    seen.add(id);
+    const rawStatus = (item && typeof item === 'object') ? String(item.status || '').trim().toUpperCase() : 'OK';
+    const status = VOICE_CLONE_STATES[rawStatus] || 'DEPLOYING';
+    out.push({
+      id: id,
+      shortId: voiceCloneShortId(id),
+      model: voiceCloneModelOf(id),
+      name: sanitizeVoiceCloneName(item && typeof item === 'object' ? item.name : ''),
+      verified: Boolean(item && typeof item === 'object' && item.verified === true),
+      status: status
+    });
+  }
+  return out;
+}
+
+// 音色自定义名称仅保存在扩展本地，用于显示，不改变百炼云端 voice_id
+function sanitizeVoiceCloneName(val) {
+  return String(val || '').replace(/[\u0000-\u001f\u007f<>]/g, '').trim().slice(0, 20);
+}
+
+function sanitizeVoiceCloneConfig(raw, base) {
+  const cur = base || DEFAULT_VOICE_CLONE_CONFIG;
+  const src = (raw && typeof raw === 'object') ? raw : {};
+  const regionId = sanitizeVoiceCloneRegion(src.regionId, cur.regionId);
+  const workspaceId = (src.workspaceId !== undefined && src.workspaceId !== null)
+    ? sanitizeVoiceCloneWorkspaceId(String(src.workspaceId), '')
+    : sanitizeVoiceCloneWorkspaceId(cur.workspaceId, '');
+  const apiKey = typeof src.apiKey === 'string' ? src.apiKey.trim() : cur.apiKey;
+  const voices = Array.isArray(src.voices) ? sanitizeVoiceCloneVoices(src.voices) : sanitizeVoiceCloneVoices(cur.voices);
+  const totalVoiceCount = Number.isSafeInteger(src.totalVoiceCount)
+    ? Math.max(src.totalVoiceCount, voices.length)
+    : voices.length;
+  const rawActive = typeof src.activeVoiceId === 'string'
+    ? src.activeVoiceId.trim()
+    : (typeof cur.activeVoiceId === 'string' ? cur.activeVoiceId.trim() : '');
+  const activeHit = (apiKey && workspaceId && rawActive)
+    ? voices.find(function (v) { return v.id === rawActive && isVoiceCloneReadyItem(v); })
+    : null;
+  const activeVoiceId = activeHit ? activeHit.id : '';
+  const revision = parseConfigRevision(src.revision, parseConfigRevision(cur.revision, 0));
+  const updatedAt = (typeof src.updatedAt === 'number' && Number.isFinite(src.updatedAt) && src.updatedAt >= 0)
+    ? src.updatedAt
+    : (cur.updatedAt || 0);
+  return {
+    regionId: regionId,
+    workspaceId: workspaceId,
+    apiKey: apiKey,
+    voices: voices,
+    totalVoiceCount: totalVoiceCount,
+    activeVoiceId: activeVoiceId,
+    revision: revision,
+    updatedAt: updatedAt
+  };
+}
+
+function cloneVoiceCloneConfig(cfg) {
+  const c = sanitizeVoiceCloneConfig(cfg, DEFAULT_VOICE_CLONE_CONFIG);
+  return {
+    regionId: c.regionId,
+    workspaceId: c.workspaceId,
+    apiKey: c.apiKey,
+    voices: c.voices.map(function (v) { return { id: v.id, shortId: v.shortId, model: v.model, name: v.name, verified: v.verified, status: v.status }; }),
+    totalVoiceCount: c.totalVoiceCount,
+    activeVoiceId: c.activeVoiceId,
+    revision: c.revision,
+    updatedAt: c.updatedAt
+  };
+}
+
+// 内部无锁带状态读取：区分「未找到记录(found:false)」「读盘失败(ok:false)」与「并发写失效(stale:true)」
+async function loadVoiceCloneConfigUnlockedWithStatus(expectedVersion) {
+  if (voiceCloneCfgMem) {
+    const rev = Math.max(parseConfigRevision(voiceCloneCfgMem.revision, 0), voiceCloneCfgRevisionMem || 0);
+    voiceCloneCfgMem.revision = rev;
+    voiceCloneCfgRevisionMem = rev;
+    return { ok: true, found: true, cfg: cloneVoiceCloneConfig(voiceCloneCfgMem) };
+  }
+  const checkStale = function () {
+    return expectedVersion !== undefined && voiceCloneCfgVersion !== expectedVersion;
+  };
+  const fallbackDefault = function () {
+    const def = cloneVoiceCloneConfig(DEFAULT_VOICE_CLONE_CONFIG);
+    const rev = voiceCloneCfgRevisionMem !== null ? voiceCloneCfgRevisionMem : 0;
+    def.revision = rev;
+    voiceCloneCfgRevisionMem = rev;
+    return def;
+  };
+  if (typeof caches === 'undefined' || !caches || typeof caches.open !== 'function') {
+    return { ok: true, found: false, cfg: fallbackDefault() };
+  }
+  let lastErr = null;
+  for (let attempt = 0; attempt < 2; attempt++) {
+    try {
+      const cache = await caches.open(ONBOARD_CACHE_NAME);
+      if (checkStale()) return { ok: false, stale: true };
+      const resp = (cache && typeof cache.match === 'function')
+        ? await cache.match(VOICE_CLONE_CFG_CACHE_URL)
+        : undefined;
+      if (checkStale()) return { ok: false, stale: true };
+      if (!resp) {
+        return { ok: true, found: false, cfg: fallbackDefault() };
+      }
+      const j = await resp.json();
+      if (checkStale()) return { ok: false, stale: true };
+      const cfg = sanitizeVoiceCloneConfig(j, DEFAULT_VOICE_CLONE_CONFIG);
+      const rev = Math.max(parseConfigRevision(cfg.revision, 0), voiceCloneCfgRevisionMem || 0);
+      cfg.revision = rev;
+      if (checkStale()) return { ok: false, stale: true };
+      voiceCloneCfgRevisionMem = rev;
+      voiceCloneCfgMem = cfg;
+      return { ok: true, found: true, cfg: cloneVoiceCloneConfig(cfg) };
+    } catch (e) {
+      lastErr = e;
+      if (checkStale()) return { ok: false, stale: true };
+    }
+  }
+  return {
+    ok: false,
+    found: false,
+    err: String((lastErr && lastErr.message) || lastErr || '读取声音克隆配置失败')
+  };
+}
+
+async function readVoiceCloneConfig() {
+  for (let attempt = 0; attempt < 4; attempt++) {
+    await voiceCloneCfgWriteChain;
+    const startVer = voiceCloneCfgVersion;
+    const result = await loadVoiceCloneConfigUnlockedWithStatus(startVer);
+    if (!result.stale && voiceCloneCfgVersion === startVer) return result;
+  }
+  return { ok: false, err: '声音克隆配置正在更改，请重试' };
+}
+
+async function loadVoiceCloneConfig() {
+  const result = await readVoiceCloneConfig();
+  return result.ok ? result.cfg : cloneVoiceCloneConfig(DEFAULT_VOICE_CLONE_CONFIG);
+}
+
+async function saveVoiceCloneConfig(patch, clearAll) {
+  const prev = voiceCloneCfgWriteChain;
+  let release;
+  voiceCloneCfgWriteChain = new Promise(function (r) { release = r; });
+  await prev;
+  let bumpedBeforeWrite = false;
+  try {
+    const curRes = await loadVoiceCloneConfigUnlockedWithStatus();
+    if (!curRes.ok) {
+      return {
+        ok: false,
+        code: 'CONFIG_READ_FAILED',
+        err: '读取现有声音克隆配置失败，已保护磁盘原配置不被覆盖，请重试'
+      };
+    }
+    const cur = curRes.cfg;
+    const currentRevision = Math.max(parseConfigRevision(cur.revision, 0), voiceCloneCfgRevisionMem || 0);
+    const p = (patch && typeof patch === 'object') ? patch : {};
+    if (p.expectedRevision !== undefined && p.expectedRevision !== null && p.expectedRevision !== '') {
+      const expectedRev = Number(p.expectedRevision);
+      if (!Number.isFinite(expectedRev) || expectedRev !== currentRevision) {
+        return {
+          ok: false,
+          code: 'CONFIG_CONFLICT',
+          currentRevision: currentRevision,
+          err: '声音克隆配置已在其他标签页修改或清空，已拦截覆盖，请刷新状态后重试'
+        };
+      }
+    }
+    let next;
+    const nextRevision = currentRevision + 1;
+    if (clearAll) {
+      next = cloneVoiceCloneConfig(DEFAULT_VOICE_CLONE_CONFIG);
+      next.revision = nextRevision;
+      next.updatedAt = Date.now();
+    } else {
+      const hasRegion = p.regionId !== undefined && p.regionId !== null;
+      const hasWs = p.workspaceId !== undefined && p.workspaceId !== null;
+      const nextRegion = hasRegion ? sanitizeVoiceCloneRegion(p.regionId, '') : cur.regionId;
+      if (hasRegion && !nextRegion) {
+        return { ok: false, err: '不支持的百炼地域' };
+      }
+      const rawWs = hasWs ? String(p.workspaceId).trim().toLowerCase() : cur.workspaceId;
+      const nextWs = rawWs ? sanitizeVoiceCloneWorkspaceId(rawWs, '') : '';
+      if (rawWs && !nextWs) {
+        return { ok: false, err: '业务空间 ID 格式无效' };
+      }
+      const sameTarget = nextRegion === cur.regionId && nextWs === cur.workspaceId && Boolean(nextWs);
+      if (p.requireSameTarget === true && !sameTarget) {
+        return {
+          ok: false,
+          code: 'TARGET_MISMATCH',
+          currentRevision: currentRevision,
+          err: '后台已切换到其他业务空间，已取消本次覆盖，请先刷新本页状态'
+        };
+      }
+      let nextKey = sameTarget ? cur.apiKey : '';
+      if (p.clearKey === true) {
+        nextKey = '';
+      } else if (Object.prototype.hasOwnProperty.call(p, 'apiKey') && p.apiKey !== undefined && p.apiKey !== null) {
+        const trimmed = String(p.apiKey).trim();
+        if (trimmed) {
+          if (!/^[!-~]+$/.test(trimmed)) {
+            return { ok: false, err: 'API Key 格式无效' };
+          }
+          nextKey = trimmed;
+        }
+      }
+      // 试听确认只更新目标音色。完整云端列表中的音色可能在本地 50 项缓存之外。
+      let nextVoices;
+      let totalVoiceCount = sameTarget ? cur.totalVoiceCount : 0;
+      const listedOutsideCache = sameTarget && Boolean(nextKey) && p.fromCloudList === true &&
+        p.expectedRevision === currentRevision && cur.totalVoiceCount > cur.voices.length;
+      const holdInCache = function (list, item) {
+        if (list.length < VOICE_CLONE_MAX_VOICES) {
+          list.push(item);
+        } else {
+          const last = list.length - 1;
+          list[list[last].id === cur.activeVoiceId ? last - 1 : last] = item;
+        }
+      };
+      if (p.renameVoice && typeof p.renameVoice === 'object' && isVoiceCloneId(p.renameVoice.id)) {
+        const targetId = String(p.renameVoice.id).trim();
+        const nextName = sanitizeVoiceCloneName(p.renameVoice.name);
+        const baseList = sameTarget ? cur.voices : [];
+        nextVoices = baseList.map(function (v) {
+          return v.id === targetId
+            ? Object.assign({}, v, { name: nextName })
+            : Object.assign({}, v);
+        });
+      } else if (typeof p.deleteVoiceId === 'string' && isVoiceCloneId(p.deleteVoiceId)) {
+        const delId = p.deleteVoiceId.trim();
+        const baseList = sameTarget ? cur.voices : [];
+        nextVoices = baseList.filter(function (v) { return v.id !== delId; });
+        totalVoiceCount -= baseList.length - nextVoices.length;
+      } else if (typeof p.verifyVoiceId === 'string' && isVoiceCloneId(p.verifyVoiceId)) {
+        const id = p.verifyVoiceId.trim();
+        const item = sameTarget && nextKey && cur.voices.find(function (v) { return v.id === id; });
+        if (item && item.status === 'OK') {
+          nextVoices = cur.voices.map(function (v) {
+            return v.id === id ? Object.assign({}, v, { verified: true }) : v;
+          });
+        } else if (!item && listedOutsideCache) {
+          nextVoices = cur.voices.slice();
+          holdInCache(nextVoices, { id: id, status: 'OK', name: sanitizeVoiceCloneName(p.voiceName), verified: true });
+        } else {
+          return { ok: false, code: 'VOICE_NOT_AVAILABLE', err: '后台列表中已无此可用音色，请刷新音色列表' };
+        }
+      } else if (p.upsertVoice && typeof p.upsertVoice === 'object' && isVoiceCloneId(p.upsertVoice.id)) {
+        const up = sanitizeVoiceCloneVoices([p.upsertVoice])[0];
+        const baseList = (sameTarget ? cur.voices : []).map(function (v) { return Object.assign({}, v); });
+        if (up) {
+          const idx = baseList.findIndex(function (v) { return v.id === up.id; });
+          if (idx >= 0) {
+            baseList[idx] = Object.assign({}, baseList[idx], {
+              status: up.status,
+              name: Object.prototype.hasOwnProperty.call(p.upsertVoice, 'name') ? up.name : baseList[idx].name,
+              verified: Boolean(baseList[idx].verified || up.verified)
+            });
+          } else {
+            if (p.activeVoiceId === up.id && !listedOutsideCache) {
+              return { ok: false, code: 'VOICE_NOT_AVAILABLE', err: '后台列表中已无此可用音色，请刷新音色列表' };
+            }
+            if (!listedOutsideCache) totalVoiceCount++;
+            if (baseList.length < VOICE_CLONE_MAX_VOICES || p.activeVoiceId === up.id) holdInCache(baseList, up);
+          }
+        }
+        nextVoices = baseList;
+      } else if (Array.isArray(p.voices)) {
+        const completeList = sanitizeVoiceCloneVoices(p.voices, p.voices.length);
+        totalVoiceCount = completeList.length;
+        nextVoices = completeList.slice(0, VOICE_CLONE_MAX_VOICES);
+        const pinId = (p.clearKey === true || !nextKey || !nextWs)
+          ? ''
+          : (Object.prototype.hasOwnProperty.call(p, 'activeVoiceId')
+            ? String(p.activeVoiceId || '').trim()
+            : (sameTarget ? cur.activeVoiceId : ''));
+        if (pinId && !nextVoices.some(function (v) { return v.id === pinId; })) {
+          const pinned = completeList.find(function (v) { return v.id === pinId && isVoiceCloneReadyItem(v); });
+          if (pinned) {
+            nextVoices = nextVoices.slice(0, Math.max(0, VOICE_CLONE_MAX_VOICES - 1)).concat([pinned]);
+          }
+        }
+      } else {
+        nextVoices = sameTarget ? cur.voices : [];
+      }
+      let desiredActive = sameTarget ? cur.activeVoiceId : '';
+      if (p.clearKey === true || !nextKey || !nextWs) {
+        desiredActive = '';
+      } else if (Object.prototype.hasOwnProperty.call(p, 'activeVoiceId')) {
+        const requested = typeof p.activeVoiceId === 'string' ? p.activeVoiceId.trim() : '';
+        if (!requested) {
+          desiredActive = '';
+        } else {
+          const hit = nextVoices.find(function (v) { return v.id === requested && isVoiceCloneReadyItem(v); });
+          if (!hit) {
+            return { ok: false, err: '所选音色尚未就绪或未完成实测，无法启用为口语音色' };
+          }
+          desiredActive = hit.id;
+        }
+      } else if (desiredActive) {
+        const stillReady = nextVoices.some(function (v) { return v.id === desiredActive && isVoiceCloneReadyItem(v); });
+        if (!stillReady) desiredActive = '';
+      }
+      next = {
+        regionId: nextRegion || 'cn-beijing',
+        workspaceId: nextWs,
+        apiKey: nextKey,
+        voices: nextVoices,
+        totalVoiceCount: totalVoiceCount,
+        activeVoiceId: desiredActive,
+        revision: nextRevision,
+        updatedAt: Date.now()
+      };
+    }
+    // 落盘前先递增版本号，使任何在途冷启动旧读无法再把旧密钥写回内存
+    voiceCloneCfgVersion++;
+    bumpedBeforeWrite = true;
+    if (typeof caches !== 'undefined' && caches && typeof caches.open === 'function') {
+      try {
+        const cache = await caches.open(ONBOARD_CACHE_NAME);
+        if (!cache || typeof cache.put !== 'function') {
+          throw new Error('Cache API 不可用');
+        }
+        await cache.put(
+          VOICE_CLONE_CFG_CACHE_URL,
+          new Response(JSON.stringify(next), {
+            headers: { 'Content-Type': 'application/json' }
+          })
+        );
+      } catch (e) {
+        voiceCloneCfgMem = null;
+        return { ok: false, err: '保存声音克隆配置失败：' + String((e && e.message) || e) };
+      }
+    }
+    voiceCloneCfgRevisionMem = next.revision;
+    voiceCloneCfgMem = next;
+    return cloneVoiceCloneConfig(next);
+  } finally {
+    if (bumpedBeforeWrite) voiceCloneCfgVersion++;
+    release();
+  }
+}
+
+async function buildPublicVoiceCloneConfig(cfg, isExtSender) {
+  const c = sanitizeVoiceCloneConfig(cfg, DEFAULT_VOICE_CLONE_CONFIG);
+  const origin = buildVoiceCloneOrigin(c.regionId, c.workspaceId);
+  const hostGranted = origin ? await hasHostPermission(origin + '/*') : false;
+  const hasKey = Boolean(c.apiKey);
+  const configured = Boolean(origin && hasKey);
+  const allVoices = c.voices.map(function (v) {
+    return { id: v.id, shortId: v.shortId, model: v.model, name: v.name, verified: v.verified, status: v.status };
+  });
+  // 隐私保护：发往课程页（非扩展发送方）时，若未保存密钥则不暴露任何私人音色名称与完整 ID
+  const exposeVoices = Boolean(isExtSender) || configured;
+  const voices = exposeVoices ? allVoices : [];
+  // 待实测模型的音色必须在克隆页试听成功（verified）后才可供免录音使用
+  const readyVoices = exposeVoices ? allVoices.filter(isVoiceCloneReadyItem) : [];
+  const activeVoiceId = (configured && c.activeVoiceId && readyVoices.some(function (v) { return v.id === c.activeVoiceId; }))
+    ? c.activeVoiceId
+    : '';
+  return {
+    ok: true,
+    model: VOICE_CLONE_MODEL,
+    regionId: c.regionId,
+    workspaceId: c.workspaceId,
+    origin: origin,
+    hasKey: hasKey,
+    keyMask: maskApiKey(c.apiKey),
+    hostGranted: hostGranted,
+    configured: configured,
+    voices: voices,
+    readyVoices: readyVoices,
+    activeVoiceId: activeVoiceId,
+    revision: parseConfigRevision(c.revision, voiceCloneCfgRevisionMem || 0),
+    maxVoices: VOICE_CLONE_MAX_VOICES,
+    totalVoiceCount: isExtSender ? c.totalVoiceCount : 0,
+    updatedAt: c.updatedAt
+  };
+}
+
+function broadcastVoiceCloneConfigChanged(change = {}) {
+  if (typeof chrome === 'undefined' || !chrome) return;
+  if (chrome.tabs && typeof chrome.tabs.query === 'function' && typeof chrome.tabs.sendMessage === 'function') {
+    try {
+      const dispatch = function (tabs) {
+        void (chrome.runtime && chrome.runtime.lastError);
+        if (!Array.isArray(tabs)) return;
+        for (let i = 0; i < tabs.length; i++) {
+          const tid = tabs[i] && tabs[i].id;
+          if (typeof tid === 'number' && tid >= 0) {
+            try {
+              const p = chrome.tabs.sendMessage(tid, { type: 'VOICE_CLONE_CONFIG_CHANGED' }, function () {
+                void (chrome.runtime && chrome.runtime.lastError);
+              });
+              if (p && typeof p.catch === 'function') p.catch(function () {});
+            } catch (e2) { /* ignore */ }
+          }
+        }
+      };
+      const ret = chrome.tabs.query({ url: ['https://*.unipus.cn/*'] }, dispatch);
+      if (ret && typeof ret.then === 'function') {
+        ret.then(dispatch, function () {});
+      }
+    } catch (e) { /* ignore */ }
+  }
+  if (chrome.runtime && typeof chrome.runtime.sendMessage === 'function') {
+    try {
+      const ret = chrome.runtime.sendMessage(
+        Object.assign({ type: 'VOICE_CLONE_CONFIG_CHANGED' }, change),
+        function () {
+          void (chrome.runtime && chrome.runtime.lastError);
+        }
+      );
+      if (ret && typeof ret.catch === 'function') {
+        ret.catch(function () {});
+      }
+    } catch (e) { /* ignore */ }
+  }
+}
+
+async function openVoiceClonePage() {
+  const baseUrl = (typeof chrome !== 'undefined' && chrome.runtime && typeof chrome.runtime.getURL === 'function')
+    ? chrome.runtime.getURL('ai-settings.html')
+    : 'ai-settings.html';
+  const targetUrl = baseUrl + '?section=voice-clone';
+  if (typeof chrome !== 'undefined' && chrome.tabs) {
+    if (typeof chrome.tabs.query === 'function') {
+      try {
+        const tabs = await chromeTabsCall(chrome.tabs.query, [{ url: baseUrl + '*' }]);
+        if (Array.isArray(tabs) && tabs.length > 0 && tabs[0] && tabs[0].id != null) {
+          const tab = tabs[0];
+          if (typeof chrome.tabs.update === 'function') {
+            await chromeTabsCall(chrome.tabs.update, [tab.id, { active: true }]);
+          }
+          if (tab.windowId != null && chrome.windows && typeof chrome.windows.update === 'function') {
+            await invokeChromeCallbackOrPromise(
+              chrome.windows,
+              chrome.windows.update,
+              [tab.windowId, { focused: true }]
+            ).catch(function () { /* ignore */ });
+          }
+          if (chrome.runtime && typeof chrome.runtime.sendMessage === 'function') {
+            try {
+              const p = chrome.runtime.sendMessage({ type: 'VOICE_CLONE_FOCUS' }, function () {
+                void (chrome.runtime && chrome.runtime.lastError);
+              });
+              if (p && typeof p.catch === 'function') p.catch(function () {});
+            } catch (_) { /* ignore */ }
+          }
+          return { ok: true };
+        }
+      } catch (e) { /* 回退到 tabs.create */ }
+    }
+    if (typeof chrome.tabs.create === 'function') {
+      try {
+        await chromeTabsCall(chrome.tabs.create, [{ url: targetUrl }]);
+        return { ok: true };
+      } catch (e) {
+        return { ok: false, err: String((e && e.message) || e || 'open-voice-clone-failed') };
+      }
+    }
+  }
+  return { ok: false, err: 'tabs-unavailable' };
+}
+
+function bailianVoiceCloneError(payload, statusCode) {
+  const code = payload && payload.code;
+  const safeCode = /^[\w.-]{1,80}$/.test(code || '') ? code : '';
+  if (safeCode === 'Arrearage') {
+    const arrErr = new Error('阿里云账号已欠费（Arrearage），请先到阿里云「费用与成本」控制台结清欠费或充值后再试。');
+    arrErr.statusCode = statusCode;
+    return arrErr;
+  }
+  if (safeCode === 'AllocationQuota.FreeTierOnly') {
+    const quotaErr = new Error('当前模型已开启「免费额度用完即停」且免费额度已用完（或无免费额度）。可到百炼控制台关闭该模型的「免费额度用完即停」开关（关闭后转为按量付费），或改用仍有免费额度的模型。');
+    quotaErr.statusCode = statusCode;
+    return quotaErr;
+  }
+  if (statusCode === 401 || statusCode === 403) {
+    const suffix = safeCode ? ('（' + safeCode + '）') : ('（HTTP ' + statusCode + '）');
+    const err = new Error('百炼拒绝访问' + suffix + '。请核对 API Key、地域、业务空间，以及该业务空间是否开通了当前模型的 HTTP 调用权限。');
+    err.statusCode = statusCode;
+    return err;
+  }
+  if (statusCode === 429) {
+    const err = new Error('百炼请求过于频繁，请稍后重试。');
+    err.statusCode = 429;
+    err.retryable = true;
+    return err;
+  }
+  if (code === 'BadRequest.IllegalEndpoint') {
+    const endpointErr = new Error('百炼不认可当前接入地址（BadRequest.IllegalEndpoint）。请核对业务空间 ID（形如 ws-xxxx 或 llm-xxxx）及其所属地域。');
+    endpointErr.statusCode = statusCode;
+    return endpointErr;
+  }
+  const detail = safeCode || ('HTTP ' + statusCode);
+  const err = new Error('百炼请求失败（' + detail + '）。');
+  err.statusCode = statusCode;
+  return err;
+}
+
+function readBailianSpeechStream(stream) {
+  const chunks = [];
+  let complete = false;
+  const events = String(stream || '').replace(/\r\n?/g, '\n').split('\n\n');
+  for (let i = 0; i < events.length; i++) {
+    const lines = events[i].split('\n');
+    const dataLines = [];
+    for (let j = 0; j < lines.length; j++) {
+      if (lines[j].startsWith('data:')) {
+        dataLines.push(lines[j].slice(5).trimStart());
+      }
+    }
+    const data = dataLines.join('\n');
+    if (!data || data === '[DONE]') continue;
+    let message;
+    try {
+      message = JSON.parse(data);
+    } catch (e) {
+      throw new Error('百炼返回了无法读取的音频流。');
+    }
+    if (message && message.code) {
+      throw bailianVoiceCloneError(message, 200);
+    }
+    const output = message && message.output;
+    if (output && output.audio && output.audio.data) {
+      const bytes = base64ToBytes(output.audio.data);
+      if (!bytes.length) throw new Error('百炼返回了无法读取的音频数据。');
+      chunks.push(bytes);
+    }
+    if (output && output.finish_reason === 'stop') {
+      complete = true;
+    }
+  }
+  if (!complete || !chunks.length) {
+    throw new Error('百炼未返回完整音频，请重试。');
+  }
+  return joinChunks(chunks);
+}
+
+async function callBailianVoiceClone(connection, endpoint, body, speech, outerSignal) {
+  throwIfSignalAborted(outerSignal);
+  const controller = new AbortController();
+  let timedOut = false;
+  const onOuterAbort = function () {
+    controller.abort((outerSignal && outerSignal.reason) || new Error('已中止语音合成'));
+  };
+  if (outerSignal && typeof outerSignal.addEventListener === 'function') {
+    outerSignal.addEventListener('abort', onOuterAbort, { once: true });
+  }
+  const timer = setTimeout(function () {
+    timedOut = true;
+    controller.abort();
+  }, 60000);
+  const headers = {
+    Authorization: 'Bearer ' + connection.key,
+    'Content-Type': 'application/json'
+  };
+  if (speech) headers['X-DashScope-SSE'] = 'enable';
+  try {
+    const response = await fetch(connection.origin + '/api/v1/services/audio/tts/' + endpoint, {
+      method: 'POST',
+      headers: headers,
+      body: JSON.stringify(body),
+      signal: controller.signal,
+      credentials: 'omit',
+      redirect: 'error',
+      cache: 'no-store',
+      referrerPolicy: 'no-referrer'
+    });
+    const ct = (response.headers && typeof response.headers.get === 'function')
+      ? String(response.headers.get('content-type') || '')
+      : '';
+    if (speech && response.ok && ct.includes('text/event-stream')) {
+      return readBailianSpeechStream(await response.text());
+    }
+    const payload = await response.json().catch(function () { return null; });
+    if (!response.ok || (payload && payload.code)) {
+      throw bailianVoiceCloneError(payload, response.status);
+    }
+    if (speech || !payload || !payload.output) {
+      throw new Error('百炼返回了不完整的数据。');
+    }
+    return payload.output;
+  } catch (error) {
+    if (outerSignal && outerSignal.aborted) {
+      throw new Error('已中止语音合成');
+    }
+    if (timedOut || controller.signal.aborted) {
+      const isCreate = body && body.input && body.input.action === 'create_voice';
+      throw new Error(isCreate
+        ? '创建音色请求超时，请先刷新音色列表确认结果。'
+        : '百炼请求超时，请重试。');
+    }
+    if (error instanceof TypeError) {
+      const netErr = new Error('连接百炼失败，请检查网络后重试。');
+      netErr.retryable = true;
+      throw netErr;
+    }
+    throw error;
+  } finally {
+    clearTimeout(timer);
+    if (outerSignal && typeof outerSignal.removeEventListener === 'function') {
+      outerSignal.removeEventListener('abort', onOuterAbort);
+    }
+  }
+}
+
+async function bailianCloneTTSWithRetry(text, voiceId, signal) {
+  throwIfSignalAborted(signal);
+  if (!isVoiceCloneId(voiceId)) {
+    throw new Error('无效的克隆音色 ID');
+  }
+  const cleanText = String(text || '').trim();
+  if (!cleanText) {
+    throw new Error('朗读文本为空');
+  }
+  const cfgRes = await readVoiceCloneConfig();
+  if (!cfgRes.ok) {
+    const readErr = new Error('读取声音克隆配置存储失败，请稍后重试（' + (cfgRes.err || '缓存读取异常') + '）');
+    readErr.code = 'CONFIG_READ_FAILED';
+    throw readErr;
+  }
+  const cfg = cfgRes.cfg;
+  const origin = buildVoiceCloneOrigin(cfg.regionId, cfg.workspaceId);
+  if (!origin || !cfg.apiKey) {
+    throw new Error('未保存百炼声音克隆密钥，请先打开「声音克隆」页面保存并同步');
+  }
+  // 隔离安全门禁：仅放行用户在扩展隔离页（声音克隆页）显式启用的克隆音色，杜绝课程页篡改触发付费合成
+  if (!cfg.activeVoiceId || cfg.activeVoiceId !== voiceId) {
+    throw new Error('当前未在「声音克隆」页启用该克隆音色，已拦截付费合成');
+  }
+  const connection = { origin: origin, key: cfg.apiKey };
+  const model = voiceCloneModelOf(voiceId);
+  const saved = cfg.voices.find(function (v) { return v.id === voiceId; });
+  if (!saved || !isVoiceCloneReadyItem(saved)) {
+    throw new Error('该克隆音色尚未就绪或所用模型尚未实测，请先在「声音克隆」页试听成功并启用');
+  }
+  const body = buildCloneSpeechBody(model, cleanText, voiceId);
+  async function assertConnectionCurrent() {
+    if (!await hasHostPermission(origin + '/*')) {
+      throw new Error('缺少百炼业务空间访问权限，请打开「声音克隆」页面重新授权并同步');
+    }
+    const latest = await readVoiceCloneConfig();
+    if (!latest.ok || latest.cfg.revision !== cfg.revision) {
+      throw new Error('声音克隆配置已变更，已停止本次合成');
+    }
+    throwIfSignalAborted(signal);
+  }
+  await assertConnectionCurrent();
+  try {
+    const audioBytes = await callBailianVoiceClone(connection, 'SpeechSynthesizer', body, true, signal);
+    return toBase64(audioBytes);
+  } catch (e) {
+    if ((signal && signal.aborted) || !e || !e.retryable) throw e;
+    await wait(1500);
+    await assertConnectionCurrent();
+    const audioBytes = await callBailianVoiceClone(connection, 'SpeechSynthesizer', body, true, signal);
+    return toBase64(audioBytes);
+  }
+}
+
+async function handleVoiceCloneApi(msg) {
+  const action = String(msg && msg.action || '').trim();
+  const inlineKey = (msg && typeof msg.apiKey === 'string') ? msg.apiKey.trim() : '';
+  const cfgRes = await readVoiceCloneConfig();
+  if (!cfgRes.ok && !inlineKey) {
+    return {
+      ok: false,
+      code: 'CONFIG_READ_FAILED',
+      err: '读取声音克隆配置存储失败，请稍后重试（' + (cfgRes.err || '缓存读取异常') + '）'
+    };
+  }
+  const cfg = cfgRes.ok ? cfgRes.cfg : cloneVoiceCloneConfig(DEFAULT_VOICE_CLONE_CONFIG);
+  if (!inlineKey && msg && msg.expectedRevision !== undefined && msg.expectedRevision !== null && msg.expectedRevision !== '') {
+    const currentRevision = Math.max(parseConfigRevision(cfg.revision, 0), voiceCloneCfgRevisionMem || 0);
+    const expectedRev = Number(msg.expectedRevision);
+    if (!Number.isFinite(expectedRev) || expectedRev !== currentRevision) {
+      return {
+        ok: false,
+        code: 'CONFIG_CONFLICT',
+        currentRevision: currentRevision,
+        err: '后台声音克隆密钥或配置已在其他标签页更改，请刷新本页状态后重试。'
+      };
+    }
+  }
+  const regionId = sanitizeVoiceCloneRegion(msg && msg.regionId, cfg.regionId);
+  const workspaceId = (msg && msg.workspaceId !== undefined && msg.workspaceId !== null && String(msg.workspaceId).trim())
+    ? sanitizeVoiceCloneWorkspaceId(String(msg.workspaceId), '')
+    : cfg.workspaceId;
+  const origin = buildVoiceCloneOrigin(regionId, workspaceId);
+  if (!origin) {
+    return { ok: false, err: '请选择业务空间的地域，并填写有效的业务空间 ID。' };
+  }
+  const sameSavedTarget = regionId === cfg.regionId && workspaceId === cfg.workspaceId;
+  const key = inlineKey || (sameSavedTarget ? cfg.apiKey : '');
+  if (!key || !/^[!-~]+$/.test(key)) {
+    return { ok: false, err: '请填写该地域的百炼 API Key。' };
+  }
+  if (!await hasHostPermission(origin + '/*')) {
+    return { ok: false, err: '请授权访问所选百炼业务空间后重试。' };
+  }
+  const connection = { origin: origin, key: key };
+  try {
+    if (action === 'create_voice') {
+      const audio = String(msg.audio || '');
+      if (!/^data:audio\/(?:wav|mpeg|mp4);base64,[A-Za-z0-9+/=]+$/.test(audio)) {
+        return { ok: false, err: '无法读取参考录音。' };
+      }
+      const targetModel = (msg && typeof msg.targetModel === 'string' && VOICE_CLONE_MODELS[msg.targetModel])
+        ? msg.targetModel
+        : VOICE_CLONE_MODEL;
+      if (!isVoiceCloneModelSupportedInRegion(targetModel, regionId)) {
+        return { ok: false, err: '所选模型在当前地域暂不支持声音复刻，请切换支持该地域的模型或改用华北 2（北京）地域。' };
+      }
+      const output = await callBailianVoiceClone(connection, 'customization', {
+        model: 'voice-enrollment',
+        input: { action: 'create_voice', target_model: targetModel, prefix: VOICE_CLONE_PREFIX, audio: audio }
+      }, false);
+      return { ok: true, output: output };
+    }
+    if (action === 'query_voice') {
+      if (!isVoiceCloneId(msg.voiceId)) return { ok: false, err: '无效的音色 ID。' };
+      const output = await callBailianVoiceClone(connection, 'customization', {
+        model: 'voice-enrollment',
+        input: { action: 'query_voice', voice_id: msg.voiceId }
+      }, false);
+      return { ok: true, output: output };
+    }
+    if (action === 'list_voice') {
+      const pageSize = Math.max(1, Math.min(50, Number(msg.pageSize) || 10));
+      const pageIndex = Math.max(0, Math.floor(Number(msg.pageIndex) || 0));
+      const output = await callBailianVoiceClone(connection, 'customization', {
+        model: 'voice-enrollment',
+        input: { action: 'list_voice', prefix: VOICE_CLONE_PREFIX, page_size: pageSize, page_index: pageIndex }
+      }, false);
+      return { ok: true, output: output };
+    }
+    if (action === 'delete_voice') {
+      if (!isVoiceCloneId(msg.voiceId)) return { ok: false, err: '无效的音色 ID。' };
+      const output = await callBailianVoiceClone(connection, 'customization', {
+        model: 'voice-enrollment',
+        input: { action: 'delete_voice', voice_id: msg.voiceId }
+      }, false);
+      return { ok: true, output: output };
+    }
+    if (action === 'synthesize') {
+      const text = String(msg.text || '').trim();
+      if (!isVoiceCloneId(msg.voiceId) || !text) {
+        return { ok: false, err: '请选择可用音色并填写朗读文本。' };
+      }
+      const bytes = await callBailianVoiceClone(connection, 'SpeechSynthesizer',
+        buildCloneSpeechBody(voiceCloneModelOf(msg.voiceId), text, msg.voiceId), true);
+      return { ok: true, b64: toBase64(bytes) };
+    }
+    return { ok: false, err: '不支持的克隆操作。' };
+  } catch (e) {
+    return { ok: false, err: String((e && e.message) || e) };
   }
 }
 
@@ -1447,7 +2458,11 @@ function getArchiveItemTime(bucket, item) {
 
 function getArchiveItemKey(bucket, item) {
   if (!item || typeof item !== 'object') return String(item);
-  if (item.id != null && String(item.id).trim()) return 'id:' + String(item.id);
+  if (item.id != null && String(item.id).trim()) {
+    const account = normalizeArchiveScopeAcct(item.accountSig, false);
+    const service = bucket === 'chat' ? String(item.serviceSig || '').trim() : '';
+    return 'id:' + JSON.stringify([account, service, String(item.id)]);
+  }
   if (bucket === 'logs') {
     const t = getArchiveItemTime('logs', item);
     if (typeof item.text === 'string') return 'log:' + t + '|' + String(item.accountSig || '') + '|' + item.text;
@@ -1972,14 +2987,20 @@ const DEFAULT_AI_CONFIG = {
   temperature: 0.4,
   customPrompt: '',
   personaMode: 'auto',
+  sttEnabled: false,
+  sttMode: 'custom',
+  sttBaseUrl: '',
+  sttApiKey: '',
+  sttModel: '',
   revision: 0
 };
 let aiCfgMem = null;
 let aiCfgWriteChain = Promise.resolve();
 let aiCfgVersion = 0;
 // “请求相关配置”版本：仅当接口地址、密钥、模型、温度、自定义提示词变化（或清空配置）时递增。
-// 在途 AI 请求只按它判定“配置是否已变化”，因此仅切换人设模式等不影响请求内容的保存不会打断在途请求
+// 在途 AI 请求只按它判定“配置是否已变化”，因此仅切换人设模式或 STT 配置等不影响主聊天请求内容的保存不会打断在途请求
 let aiReqCfgVersion = 0;
+let sttReqCfgVersion = 0;
 let aiCfgRevisionMem = null;
 
 function parseConfigRevision(val, fallback) {
@@ -2007,6 +3028,13 @@ function normalizePersonaMode(val, fallback) {
   return (s === 'auto' || s === 'on' || s === 'off') ? s : fb;
 }
 
+function normalizeSttMode(val, fallback) {
+  const fb = (fallback === 'custom' || fallback === 'reuse_main') ? fallback : 'custom';
+  if (typeof val !== 'string') return fb;
+  const s = val.trim().toLowerCase();
+  return (s === 'custom' || s === 'reuse_main') ? s : fb;
+}
+
 function sanitizeAiConfig(raw, base) {
   const cur = base || DEFAULT_AI_CONFIG;
   const src = (raw && typeof raw === 'object') ? raw : {};
@@ -2017,6 +3045,11 @@ function sanitizeAiConfig(raw, base) {
     temperature: normalizeTemperature(src.temperature, cur.temperature),
     customPrompt: typeof src.customPrompt === 'string' ? src.customPrompt.trim() : cur.customPrompt,
     personaMode: normalizePersonaMode(src.personaMode, cur.personaMode),
+    sttEnabled: typeof src.sttEnabled === 'boolean' ? src.sttEnabled : Boolean(cur.sttEnabled),
+    sttMode: normalizeSttMode(src.sttMode, cur.sttMode),
+    sttBaseUrl: typeof src.sttBaseUrl === 'string' ? src.sttBaseUrl.trim() : cur.sttBaseUrl,
+    sttApiKey: typeof src.sttApiKey === 'string' ? src.sttApiKey.trim() : cur.sttApiKey,
+    sttModel: typeof src.sttModel === 'string' ? src.sttModel.trim() : cur.sttModel,
     revision: parseConfigRevision(src.revision, parseConfigRevision(cur.revision, 0))
   };
 }
@@ -2033,11 +3066,16 @@ function cloneAiConfig(cfg) {
     temperature: cfg.temperature,
     customPrompt: cfg.customPrompt,
     personaMode: normalizePersonaMode(cfg.personaMode, 'auto'),
+    sttEnabled: Boolean(cfg.sttEnabled),
+    sttMode: normalizeSttMode(cfg.sttMode, 'custom'),
+    sttBaseUrl: cfg.sttBaseUrl,
+    sttApiKey: cfg.sttApiKey,
+    sttModel: cfg.sttModel,
     revision: cfg.revision
   };
 }
 
-function normalizeAiEndpoint(baseUrl) {
+function validateEndpointBaseUrl(baseUrl) {
   const raw = String(baseUrl || '').trim();
   if (!raw) {
     return { ok: false, empty: true, err: '接口地址 (Base URL) 不能为空' };
@@ -2066,6 +3104,21 @@ function normalizeAiEndpoint(baseUrl) {
   if (!u.origin || u.origin === 'null' || !host) {
     return { ok: false, err: '接口地址缺少有效域名' };
   }
+  const originPattern = proto + '//' + host + '/*';
+  const exactOrigin = String(u.origin || (proto + '//' + u.host)).toLowerCase();
+  return {
+    ok: true,
+    u: u,
+    originPattern: originPattern,
+    exactOrigin: exactOrigin,
+    isLocal: isLocal
+  };
+}
+
+function normalizeAiEndpoint(baseUrl) {
+  const parsed = validateEndpointBaseUrl(baseUrl);
+  if (!parsed.ok) return parsed;
+  const u = parsed.u;
   let chatUrl;
   if (!u.search && !u.hash) {
     const clean = u.href.replace(/\/+$/, '');
@@ -2075,15 +3128,36 @@ function normalizeAiEndpoint(baseUrl) {
     const targetPath = /\/chat\/completions$/i.test(pathNoSlash) ? pathNoSlash : (pathNoSlash + '/chat/completions');
     chatUrl = u.origin + targetPath + u.search;
   }
-  const originPattern = proto + '//' + host + '/*';
-  const exactOrigin = String(u.origin || (proto + '//' + u.host)).toLowerCase();
   return {
     ok: true,
     chatUrl: chatUrl,
-    originPattern: originPattern,
-    fallbackOriginPattern: originPattern,
-    exactOrigin: exactOrigin,
-    isLocal: isLocal
+    originPattern: parsed.originPattern,
+    fallbackOriginPattern: parsed.originPattern,
+    exactOrigin: parsed.exactOrigin,
+    isLocal: parsed.isLocal
+  };
+}
+
+function normalizeSttEndpoint(baseUrl) {
+  const parsed = validateEndpointBaseUrl(baseUrl);
+  if (!parsed.ok) return parsed;
+  const u = parsed.u;
+  let transcribeUrl;
+  if (!u.search && !u.hash) {
+    const clean = u.href.replace(/\/+$/, '').replace(/\/chat\/completions$/i, '');
+    transcribeUrl = /\/audio\/transcriptions$/i.test(clean) ? clean : (clean + '/audio/transcriptions');
+  } else {
+    const pathNoSlash = u.pathname.replace(/\/+$/, '').replace(/\/chat\/completions$/i, '');
+    const targetPath = /\/audio\/transcriptions$/i.test(pathNoSlash) ? pathNoSlash : (pathNoSlash + '/audio/transcriptions');
+    transcribeUrl = u.origin + targetPath + u.search;
+  }
+  return {
+    ok: true,
+    transcribeUrl: transcribeUrl,
+    originPattern: parsed.originPattern,
+    fallbackOriginPattern: parsed.originPattern,
+    exactOrigin: parsed.exactOrigin,
+    isLocal: parsed.isLocal
   };
 }
 
@@ -2305,6 +3379,7 @@ async function snapshotAiConfig() {
   for (;;) {
     const version = aiCfgVersion;
     const reqVersion = aiReqCfgVersion;
+    const sttVersion = sttReqCfgVersion;
     const cfg = await loadAiConfig();
     const endpoint = cfg.baseUrl && normalizeAiEndpoint(cfg.baseUrl);
     const rev = parseConfigRevision(cfg.revision, 0);
@@ -2316,7 +3391,7 @@ async function snapshotAiConfig() {
         : 'unconfigured');
     // 返回给请求方的 version 是“请求相关配置”版本：只切换人设模式的保存不改变它，
     // 在途请求不会因此被判为 CONFIG_CHANGED；配置读取的完整性仍由上面的 aiCfgVersion 比对保证
-    if (version === aiCfgVersion) return { cfg: cfg, stamp: stamp, version: reqVersion };
+    if (version === aiCfgVersion) return { cfg: cfg, stamp: stamp, version: reqVersion, sttVersion: sttVersion };
   }
 }
 
@@ -2363,6 +3438,7 @@ async function saveAiConfig(patch, clearAll) {
       requestRelevantChange = true;
       aiCfgVersion++;
       aiReqCfgVersion++;
+      sttReqCfgVersion++;
       abortActiveAiRequests('', null, { allowAll: true });
       const nextRevision = currentRevision + 1;
       const cleared = Object.assign(cloneAiConfig(DEFAULT_AI_CONFIG), { revision: nextRevision });
@@ -2390,7 +3466,7 @@ async function saveAiConfig(patch, clearAll) {
             }
             const verifyJson = await verifyResp.json();
             const verifyCfg = sanitizeAiConfig(verifyJson, DEFAULT_AI_CONFIG);
-            if (verifyCfg.revision !== nextRevision || Boolean(verifyCfg.apiKey)) {
+            if (verifyCfg.revision !== nextRevision || Boolean(verifyCfg.apiKey) || Boolean(verifyCfg.sttApiKey)) {
               throw new Error('持久化清空读回校验不一致');
             }
           }
@@ -2419,6 +3495,27 @@ async function saveAiConfig(patch, clearAll) {
     const hasBaseUrlPatch = p.baseUrl !== undefined && p.baseUrl !== null;
     const nextBaseUrl = hasBaseUrlPatch ? String(p.baseUrl).trim() : cur.baseUrl;
     const canReuseSavedKey = !hasBaseUrlPatch || (!!nextBaseUrl && !!cur.baseUrl && isSameExactOrigin(nextBaseUrl, cur.baseUrl));
+    const nextSttEnabled = (p.sttEnabled !== undefined && p.sttEnabled !== null) ? Boolean(p.sttEnabled) : Boolean(cur.sttEnabled);
+    const nextSttMode = normalizeSttMode(p.sttMode, cur.sttMode);
+    const hasSttBaseUrlPatch = p.sttBaseUrl !== undefined && p.sttBaseUrl !== null;
+    const nextSttBaseUrl = hasSttBaseUrlPatch ? String(p.sttBaseUrl).trim() : cur.sttBaseUrl;
+    const nextSttModel = (p.sttModel !== undefined && p.sttModel !== null) ? String(p.sttModel).trim() : cur.sttModel;
+    const sttEp = nextSttBaseUrl ? normalizeSttEndpoint(nextSttBaseUrl) : { ok: false };
+    if (nextSttBaseUrl && !sttEp.ok) {
+      return { ok: false, code: 'INVALID_URL', err: sttEp.err };
+    }
+    const canReuseSavedSttKey = Boolean(nextSttBaseUrl && cur.sttBaseUrl && isSameExactOrigin(nextSttBaseUrl, cur.sttBaseUrl));
+    let nextSttApiKey = canReuseSavedSttKey ? cur.sttApiKey : '';
+    if (p.clearSttKey === true) {
+      nextSttApiKey = '';
+    } else if (Object.prototype.hasOwnProperty.call(p, 'sttApiKey') && p.sttApiKey !== undefined && p.sttApiKey !== null) {
+      const trimmedSttKey = String(p.sttApiKey).trim();
+      if (trimmedSttKey) {
+        nextSttApiKey = trimmedSttKey;
+      } else if (nextSttMode === 'reuse_main' || !nextSttEnabled || (sttEp.ok && sttEp.isLocal)) {
+        nextSttApiKey = '';
+      }
+    }
     const next = {
       baseUrl: nextBaseUrl,
       apiKey: canReuseSavedKey ? cur.apiKey : '',
@@ -2426,6 +3523,11 @@ async function saveAiConfig(patch, clearAll) {
       temperature: normalizeTemperature(p.temperature, cur.temperature),
       customPrompt: (p.customPrompt !== undefined && p.customPrompt !== null) ? String(p.customPrompt).trim() : cur.customPrompt,
       personaMode: normalizePersonaMode(p.personaMode, cur.personaMode),
+      sttEnabled: nextSttEnabled,
+      sttMode: nextSttMode,
+      sttBaseUrl: nextSttBaseUrl,
+      sttApiKey: nextSttApiKey,
+      sttModel: nextSttModel,
       revision: currentRevision
     };
     if (p.clearKey === true) {
@@ -2440,23 +3542,37 @@ async function saveAiConfig(patch, clearAll) {
       }
     }
     // 校验通过并准备执行写入前再递增版本号并中止旧请求，避免非法 URL 无故打断在途会话。
-    // 只有真正影响请求内容或生成结果的字段变化（接口地址、密钥、模型、温度、自定义提示词）才递增 revision、
-    // aiReqCfgVersion 并中止在途请求；仅切换人设模式（只影响自由问答口吻）或原样保存，不改变它们，以免打断其它标签页后续请求或设置页乐观锁
+    // 只有真正影响主聊天请求内容或生成结果的字段变化（接口地址、密钥、模型、温度、自定义提示词）才递增 aiReqCfgVersion 并中止在途请求；
+    // 仅切换人设模式或仅修改 STT 字段不改变 aiReqCfgVersion，以免打断在途 AI_CHAT 请求；
+    // STT 字段变化使用独立的请求版本，并停止与旧 STT 配置关联的请求。
     requestRelevantChange =
       next.baseUrl !== cur.baseUrl ||
       next.apiKey !== cur.apiKey ||
       next.model !== cur.model ||
       next.temperature !== cur.temperature ||
       next.customPrompt !== cur.customPrompt;
-    const nextRevision = (requestRelevantChange || (currentRevision === 0 && Boolean(next.baseUrl || next.model || next.apiKey)))
+    const sttChanged =
+      next.sttEnabled !== cur.sttEnabled ||
+      next.sttMode !== cur.sttMode ||
+      next.sttBaseUrl !== cur.sttBaseUrl ||
+      next.sttApiKey !== cur.sttApiKey ||
+      next.sttModel !== cur.sttModel;
+    const nextRevision = (
+      requestRelevantChange ||
+      sttChanged ||
+      (currentRevision === 0 && Boolean(next.baseUrl || next.model || next.apiKey || next.sttEnabled || next.sttBaseUrl || next.sttModel || next.sttApiKey))
+    )
       ? (currentRevision + 1)
       : currentRevision;
     next.revision = nextRevision;
     shouldBumpCfgVersion = true;
     aiCfgVersion++;
+    if (requestRelevantChange || sttChanged) sttReqCfgVersion++;
     if (requestRelevantChange) {
       aiReqCfgVersion++;
       abortActiveAiRequests('', null, { allowAll: true });
+    } else if (sttChanged) {
+      abortActiveAiRequests('', null, { allowAll: true, sttOnly: true });
     }
     let cacheWriteOk = true;
     let cacheWriteErr = '';
@@ -2537,6 +3653,11 @@ async function saveAiConfig(patch, clearAll) {
                 verifyCfg.temperature !== next.temperature ||
                 verifyCfg.customPrompt !== next.customPrompt ||
                 verifyCfg.personaMode !== next.personaMode ||
+                verifyCfg.sttEnabled !== next.sttEnabled ||
+                verifyCfg.sttMode !== next.sttMode ||
+                verifyCfg.sttBaseUrl !== next.sttBaseUrl ||
+                verifyCfg.sttApiKey !== next.sttApiKey ||
+                verifyCfg.sttModel !== next.sttModel ||
                 verifyCfg.revision !== next.revision
               ) {
                 cacheWriteOk = false;
@@ -2596,6 +3717,23 @@ async function buildPublicAiConfig(cfg, includeSecret, stamp, includeFormFields)
   const hostGranted = ep.ok ? await hasHostPermission(ep.originPattern) : false;
   const hasKey = Boolean(c.apiKey);
   const configured = Boolean(ep.ok && c.model && (ep.isLocal || hasKey));
+  const sttEnabled = Boolean(c.sttEnabled);
+  const sttMode = normalizeSttMode(c.sttMode, 'custom');
+  const sttEp = c.sttBaseUrl ? normalizeSttEndpoint(c.sttBaseUrl) : { ok: false };
+  const sttOriginPattern = sttMode === 'reuse_main' ? originPattern : (sttEp.ok ? sttEp.originPattern : '');
+  const sttExactOrigin = sttMode === 'reuse_main' ? exactOrigin : (sttEp.ok ? sttEp.exactOrigin : '');
+  const sttHostGranted = sttMode === 'reuse_main'
+    ? hostGranted
+    : (sttEp.ok ? await hasHostPermission(sttEp.originPattern) : false);
+  const sttHasKey = Boolean(c.sttApiKey);
+  const effSttBase = sttMode === 'reuse_main' ? (ep.ok ? c.baseUrl : '') : (sttEp.ok ? c.sttBaseUrl : '');
+  const effSttModel = sttMode === 'reuse_main' ? (c.sttModel || c.model) : c.sttModel;
+  const effSttIsLocal = sttMode === 'reuse_main' ? Boolean(ep.ok && ep.isLocal) : Boolean(sttEp.ok && sttEp.isLocal);
+  const effSttKey = sttMode === 'reuse_main' ? c.apiKey : c.sttApiKey;
+  const sttConfigured = Boolean(sttEnabled && effSttBase && effSttModel && (effSttIsLocal || effSttKey));
+  const sttCacheSig = sttConfigured ? await getPromptConfigHash(JSON.stringify([
+    'stt-v1', sttMode, effSttBase, effSttModel, await getApiKeyConfigHash(effSttKey)
+  ])) : '';
   const personaInfo = resolvePersonaEnabled(c, ep && ep.ok ? ep : null);
   const revision = parseConfigRevision(c.revision, aiCfgRevisionMem || 0);
   const svcSig = ep.ok ? await getBgAiServiceSignature(ep) : '';
@@ -2628,7 +3766,18 @@ async function buildPublicAiConfig(cfg, includeSecret, stamp, includeFormFields)
     keySig: await getApiKeyConfigHash(c.apiKey),
     hostGranted: hostGranted,
     originPattern: originPattern,
-    exactOrigin: exactOrigin
+    exactOrigin: exactOrigin,
+    sttEnabled: sttEnabled,
+    sttMode: sttMode,
+    sttBaseUrl: c.sttBaseUrl,
+    sttModel: c.sttModel,
+    sttCacheSig: sttCacheSig,
+    sttHasKey: sttHasKey,
+    sttKeyMask: maskApiKey(c.sttApiKey),
+    sttOriginPattern: sttOriginPattern,
+    sttExactOrigin: sttExactOrigin,
+    sttHostGranted: sttHostGranted,
+    sttConfigured: sttConfigured
   };
   if (includeSecret === true || includeFormFields === true) {
     out.baseUrl = c.baseUrl;
@@ -2636,6 +3785,7 @@ async function buildPublicAiConfig(cfg, includeSecret, stamp, includeFormFields)
   }
   if (includeSecret === true) {
     out.apiKey = c.apiKey;
+    out.sttApiKey = c.sttApiKey;
   }
   return out;
 }
@@ -2859,6 +4009,35 @@ function resolveTrueFalseLetterAndText(isTruthy, item) {
   return { letter: '', optionText: '' };
 }
 
+function extractMultiChoiceLetters(rawChoice) {
+  const c = String(rawChoice == null ? '' : rawChoice).trim();
+  if (!c) return [];
+  if (/^[A-Ha-h]$/.test(c)) return [c.toUpperCase()];
+  if (/^[A-Ha-h]{2,8}$/.test(c)) return c.toUpperCase().split('');
+  const bracketCleaned = c.replace(/[()（）[\]【】]/g, ' ').trim();
+  const sepTokens = bracketCleaned.split(/[\s,，、;；/|+\-]+/).filter(Boolean);
+  if (sepTokens.length >= 1 && sepTokens.every(function (t) { return /^[A-Ha-h]$/.test(t); })) {
+    return sepTokens.map(function (t) { return t.toUpperCase(); });
+  }
+  const prefixMatch = c.match(/^([A-Ha-h]{2,8})\s*[:：]\s*[^,，、;；/\n]+$/);
+  if (prefixMatch) {
+    return prefixMatch[1].toUpperCase().split('');
+  }
+  const clauseTokens = c.split(/[,，;；、\n]+/).map(function (s) { return s.trim(); }).filter(Boolean);
+  if (clauseTokens.length >= 2) {
+    const out = [];
+    let allMatched = true;
+    for (let i = 0; i < clauseTokens.length; i++) {
+      const m = clauseTokens[i].match(/^(?:\(\s*([A-Za-z])\s*\)|（\s*([A-Za-z])\s*）|([A-Za-z])\s*[.、)）:：])/);
+      const l = m ? String(m[1] || m[2] || m[3] || '').toUpperCase() : '';
+      if (!l) { allMatched = false; break; }
+      out.push(l);
+    }
+    if (allMatched && out.length) return out;
+  }
+  return [];
+}
+
 function validateObjectiveChoiceEntry(choice, item, labelIdx) {
   const c = String(choice == null ? '' : choice).trim();
   if (!c) {
@@ -2868,6 +4047,49 @@ function validateObjectiveChoiceEntry(choice, item, labelIdx) {
   const isTFOptions = !!(item && Array.isArray(item.options) && isTrueFalseOptionSet(item.options));
   const isTFWord = /^(?:TRUE|FALSE|YES|NO|正确|错误|对|错|是|否)$/i.test(c);
   const isSingleTF = /^[TF]$/i.test(c);
+
+  if (item && item.isMulti === true) {
+    if (!isTFOptions && isTFWord) {
+      return { valid: false, hasContent: true, conflictReason: '', letter: '', optionText: '', issue: '第 ' + labelIdx + ' 题非判断题，choice=' + c + ' 无效（请填写选项字母）' };
+    }
+    const rawLetters = extractMultiChoiceLetters(c);
+    if (!rawLetters.length) {
+      return {
+        valid: false,
+        hasContent: true,
+        conflictReason: '',
+        letter: '',
+        optionText: '',
+        issue: '第 ' + labelIdx + ' 题多选题 choice 不是有效选项字母组合：' + c
+      };
+    }
+    const uniqLetters = Array.from(new Set(rawLetters)).sort();
+    for (let i = 0; i < uniqLetters.length; i++) {
+      const ch = uniqLetters[i];
+      const idx = ch.charCodeAt(0) - 65;
+      if (optCount > 0 && idx >= optCount) {
+        return {
+          valid: false,
+          hasContent: true,
+          conflictReason: '',
+          letter: uniqLetters.join(''),
+          optionText: '',
+          issue: '第 ' + labelIdx + ' 题 choice=' + ch + ' 超出实际选项数 ' + optCount
+        };
+      }
+    }
+    const optTexts = uniqLetters.map(function (ch) {
+      return getOptionTextAtIndex(item, ch.charCodeAt(0) - 65);
+    }).filter(Boolean);
+    return {
+      valid: true,
+      hasContent: true,
+      conflictReason: '',
+      letter: uniqLetters.join(''),
+      optionText: optTexts.join('；'),
+      issue: ''
+    };
+  }
 
   if (isTFOptions && (isTFWord || isSingleTF)) {
     const isTruthy = /^(?:TRUE|T|YES|正确|对|是)$/i.test(c);
@@ -3056,7 +4278,26 @@ function buildBankLookup(wordBank) {
   return { bankEntries: bankEntries, letterToEntry: letterToEntry };
 }
 
+function getClozeValidationBanks(payload) {
+  const byBlank = new Map();
+  const groups = payload.clozeGroups;
+  if (!Array.isArray(groups)) {
+    const ctx = buildBankLookup(payload.wordBank);
+    const count = Number(payload.blankCount) || 0;
+    return function () { return { ctx, group: 0, count }; };
+  }
+  for (const [group, item] of groups.entries()) {
+    const indices = Array.isArray(item?.blankIndices) ? item.blankIndices : [];
+    const region = { ctx: buildBankLookup(item?.wordBank), group, count: indices.length };
+    for (const blank of indices) {
+      if (Number.isInteger(blank) && blank > 0) byBlank.set(blank, byBlank.has(blank) ? null : region);
+    }
+  }
+  return function (blank) { return byBlank.get(blank) || null; };
+}
+
 function validateBankedClozeEntry(a, bLabel, bankCtx) {
+  if (!bankCtx) return { valid: false, hasContent: false, issues: ['第 ' + bLabel + ' 空未定位到对应词库'] };
   const rawLetter = String((a && a.letter) || '').trim();
   const mLet = rawLetter.toUpperCase().match(/^(?:\(\s*|（\s*)?([A-Z])(?:\s*\)|\s*）)?(?:[.\s、)）:：]|$)/);
   const normLetter = mLet ? mLet[1] : '';
@@ -3204,7 +4445,9 @@ function inspectAnswerCompleteness(structured, taskType, payload) {
   } else if (taskType === 'banked_cloze') {
     const answers = Array.isArray(st.answers) ? st.answers : (Array.isArray(st.blanks) ? st.blanks : []);
     const blankCount = Number(p.blankCount) || 0;
-    const bankCtx = buildBankLookup(p.wordBank);
+    const expectedBlankCount = blankCount > 0 ? blankCount : answers.length;
+    const getBank = getClozeValidationBanks(p);
+    const usedWordBlanks = new Map();
 
     const seenBlank = new Map();
     const coveredBlank = new Set();
@@ -3223,9 +4466,40 @@ function inspectAnswerCompleteness(structured, taskType, payload) {
         seenBlank.set(bNum, (seenBlank.get(bNum) || 0) + 1);
       }
 
+      const group = getBank(bNum);
+      const bankCtx = group?.ctx;
       const checkRes = validateBankedClozeEntry(a, bLabel, bankCtx);
       if (checkRes.hasContent && validBlank) {
         coveredBlank.add(bNum);
+      }
+      if (validBlank && checkRes.valid) {
+        const rawLet = String((a && a.letter) || '').trim().toUpperCase();
+        const mLet = rawLet.match(/^(?:\(\s*|（\s*)?([A-Z])(?:\s*\)|\s*）)?(?:[.\s、)）:：]|$)/);
+        const normLet = mLet ? mLet[1] : '';
+        const cleanW = stripBankPrefix(String((a && a.word) || '').trim());
+        const wn = cleanW.toLowerCase();
+        const wa = wn.replace(/[^a-z]/g, '');
+        let matchedEntry = null;
+        if (wn && bankCtx.bankEntries.length) {
+          matchedEntry = bankCtx.bankEntries.find(function (e) {
+            return e.norm === wn || (e.alpha && wa && e.alpha === wa);
+          }) || null;
+        }
+        if (!matchedEntry && normLet && bankCtx.letterToEntry.has(normLet)) {
+          matchedEntry = bankCtx.letterToEntry.get(normLet);
+        }
+        const wordKey = matchedEntry ? (matchedEntry.norm || matchedEntry.alpha) : (wn || wa);
+        const groupCount = group.count || expectedBlankCount;
+        const bankWords = new Set(bankCtx.bankEntries.map(function (entry) { return entry.norm || entry.alpha; }).filter(Boolean));
+        if (wordKey && groupCount >= 2 && bankWords.size >= groupCount) {
+          const key = JSON.stringify([group.group, wordKey]);
+          let rec = usedWordBlanks.get(key);
+          if (!rec) {
+            rec = { display: (matchedEntry && matchedEntry.word) || cleanW || normLet, blanks: [] };
+            usedWordBlanks.set(key, rec);
+          }
+          if (rec.blanks.indexOf(bNum) < 0) rec.blanks.push(bNum);
+        }
       }
       for (let k = 0; k < checkRes.issues.length; k++) {
         issues.push(checkRes.issues[k]);
@@ -3240,6 +4514,12 @@ function inspectAnswerCompleteness(structured, taskType, payload) {
       dupBlanks.sort(function (a, b) { return a - b; });
       issues.push('空号重复：第 ' + dupBlanks.join('、') + ' 空出现多次');
     }
+    usedWordBlanks.forEach(function (rec) {
+      if (rec.blanks.length > 1) {
+        const sortedBlanks = rec.blanks.slice().sort(function (x, y) { return x - y; });
+        issues.push('候选词「' + rec.display + '」被第 ' + sortedBlanks.join('、') + ' 空重复选用，每空需选不同的候选词');
+      }
+    });
     if (blankCount) {
       const missingBlanks = [];
       for (let b = 1; b <= blankCount; b++) {
@@ -3428,7 +4708,7 @@ function countCoveredTargets(structured, taskType, payload) {
   if (taskType === 'banked_cloze') {
     const answers = Array.isArray(st.answers) ? st.answers : (Array.isArray(st.blanks) ? st.blanks : []);
     const blankCount = Number(p.blankCount) || 0;
-    const bankCtx = buildBankLookup(p.wordBank);
+    const getBank = getClozeValidationBanks(p);
     const seenBlank = new Map();
     const validByBlank = new Map();
     for (let i = 0; i < answers.length; i++) {
@@ -3439,7 +4719,7 @@ function countCoveredTargets(structured, taskType, payload) {
       const validBlank = Number.isInteger(bNum) && bNum >= 1 && (!blankCount || bNum <= blankCount);
       if (!validBlank) continue;
       seenBlank.set(bNum, (seenBlank.get(bNum) || 0) + 1);
-      const checkRes = validateBankedClozeEntry(a, bNum, bankCtx);
+      const checkRes = validateBankedClozeEntry(a, bNum, getBank(bNum)?.ctx);
       validByBlank.set(bNum, checkRes.valid);
     }
     let count = 0;
@@ -3531,6 +4811,12 @@ function isBetterRepairCandidate(firstScore, repairScore, firstMissingKeys, repa
 function canonicalizeObjectiveChoiceForMerge(choice, item) {
   const c = String(choice == null ? '' : choice).trim();
   if (!c) return '';
+  if (item && item.isMulti === true) {
+    const multiLetters = extractMultiChoiceLetters(c);
+    if (multiLetters.length) {
+      return 'L:' + Array.from(new Set(multiLetters)).sort().join('');
+    }
+  }
   const isTFOptions = !!(item && Array.isArray(item.options) && isTrueFalseOptionSet(item.options));
   if (isTFOptions) {
     if (/^(?:TRUE|T|YES|正确|对|是)$/i.test(c)) return 'TF:TRUE';
@@ -3626,7 +4912,7 @@ function mergeStructuredRepairByQuestion(firstObj, repairObj, taskType, payload)
 
   if (taskType === 'banked_cloze') {
     const blankCount = Number(p.blankCount) || 0;
-    const bankCtx = buildBankLookup(p.wordBank);
+    const getBank = getClozeValidationBanks(p);
     const collectValid = function (obj) {
       const answers = Array.isArray(obj.answers) ? obj.answers : (Array.isArray(obj.blanks) ? obj.blanks : []);
       const seen = new Map();
@@ -3639,7 +4925,7 @@ function mergeStructuredRepairByQuestion(firstObj, repairObj, taskType, payload)
         const validBlank = Number.isInteger(bNum) && bNum >= 1 && (!blankCount || bNum <= blankCount);
         if (!validBlank) continue;
         seen.set(bNum, (seen.get(bNum) || 0) + 1);
-        const checkRes = validateBankedClozeEntry(a, bNum, bankCtx);
+        const checkRes = validateBankedClozeEntry(a, bNum, getBank(bNum)?.ctx);
         if (checkRes.valid) {
           const letNorm = String(a.letter || '').trim().toUpperCase();
           const wordNorm = stripBankPrefix(String(a.word || '').trim()).toLowerCase();
@@ -4220,8 +5506,8 @@ const AI_SYSTEM_PROMPTS = {
     '{"ideas":["中文思路要点1","中文思路要点2"],"answer":"精炼自然的英文口语示范稿（严格遵守目标词数区间，可直接朗读）","keyPhrases":["实用加分短语1","实用加分短语2"],"tips":"简明中文发音、重音或表达建议"}'
   ].join('\n'),
   objective_choice: AI_SHARED_SYSTEM_PREFIX + '\n\n' + [
-    '当前任务：Unipus 客观选择题（单选/下拉选择/听力理解等）。',
-    '作答要求：必须逐题作答，answers 数组长度与题目数量完全一致，index 从 1 连续递增且不得跳号、重复或合并；choice 只填单个大写字母（A/B/C/D…），判断题填 True 或 False；若某题选项少于四个，字母仍按选项实际顺序从 A 开始编号；若提供【阅读材料 / 听力原文】或【页面图片说明】，必须结合材料作答；若【材料缺失提示】说明缺少音频或图片，请在 note 中明确提示人工核对。',
+    '当前任务：Unipus 客观选择题（单选/多选/下拉选择/听力理解等）。',
+    '作答要求：必须逐题作答，answers 数组长度与题目数量完全一致，index 从 1 连续递增且不得跳号、重复或合并；单选题 choice 填单个大写字母（A/B/C/D…），标注【多选题】的题目 choice 填按字母升序排列的多个大写字母（如 "AC"），判断题填 True 或 False；若某题选项少于四个，字母仍按选项实际顺序从 A 开始编号；若提供【阅读材料 / 听力原文】或【页面图片说明】，必须结合材料作答；若【材料缺失提示】说明缺少音频或图片，请在 note 中明确提示人工核对。',
     '请严格按以下 JSON 字段输出：',
     '{"answers":[{"index":1,"choice":"A","reason":"简明中文解析，说明选该项的语境/语法依据"}],"note":"整体作答提示（无则留空字符串）"}'
   ].join('\n'),
@@ -4249,7 +5535,7 @@ const AI_SYSTEM_PROMPTS = {
     '可信 CDP 原子原语（用于非标准组件、自定义拖拽、快捷键/键盘导航或语义动作未生效时的精准兜底）：',
     '- pointer_click（id）、pointer_down（id）、pointer_move（id）、pointer_up（id）、pointer_drag（id -> targetId）：均发送浏览器可信鼠标事件；',
     '- keyboard_type（id + value）：聚焦后以可信文本注入；keyboard_press（id + key，如 Enter/Tab/Escape/Space/ArrowDown/ArrowUp/Backspace）；',
-    '- read：在点击/展开/切页会动态渲染新控件时，于本批动作末尾放 {"op":"read","reason":"..."} 且设 done:false，系统执行完前置动作后会重扫最新页面状态并在下一轮继续（最多 3 轮）。',
+    '- read：在点击/展开/切页会动态渲染新控件时，于本批动作末尾放 {"op":"read","reason":"..."} 且设 done:false，系统执行完前置动作后会重扫最新页面状态并在下一轮继续（最多 5 轮）。',
     '无法作答声明：若页面确属纯手绘 Canvas、无文字纯录音或缺乏必要信息无法作答，请将 actions 设为空数组并填写 unsolvableReason（简明中文原因），绝不盲填乱蒙。',
     '常规首轮覆盖要求：若一次即可完成全部控件（done:true），请覆盖清单中每个可作答控件，id 严格与 [Cx] 一致；若收到【执行后状态差异反馈】，只需针对未生效或报错的控件给出修正动作。',
     '请严格按以下 JSON 字段输出：',
@@ -4298,6 +5584,62 @@ function formatRedoFeedbackPrompt(p) {
     lines.push('提示：即使平台未标红具体哪一题，也请重新审视语体正式度/俚语禁忌、固定搭配、否定词与上下文细节，至少修改一处最可疑的题。');
   }
   return lines.length ? ('【低分重做纠错反馈（高优先级）】\n' + lines.join('\n')) : '';
+}
+
+const DATA_IMG_RE = /^data:image\/(?:jpeg|jpg|png|webp);base64,[A-Za-z0-9+/=]+$/i;
+const VISION_SHOT_TASKS = {
+  generic_exercise: true,
+  objective_choice: true,
+  banked_cloze: true,
+  short_answer: true,
+  speaking_open: true
+};
+
+function appendOptionalMaterialsPrompt(parts, p) {
+  if (p.materialText) {
+    parts.push('【阅读材料 / 听力原文】\n' + clipAiText(p.materialText, 6000));
+  }
+  if (Array.isArray(p.imageHints) && p.imageHints.length) {
+    parts.push('【页面图片说明】\n' + p.imageHints.map(function (h, i) {
+      return (i + 1) + '. ' + clipAiText(h, 300);
+    }).join('\n'));
+  }
+  if (Array.isArray(p.missingMaterials) && p.missingMaterials.length) {
+    parts.push('【材料缺失提示】\n' + p.missingMaterials.map(function (w) {
+      return '- ' + clipAiText(w, 240);
+    }).join('\n'));
+  }
+}
+
+function collectPayloadScreenshotUrls(taskType, p) {
+  if (!VISION_SHOT_TASKS[taskType] || !p || typeof p !== 'object') return [];
+  const out = [];
+  const pushUnique = function (u) {
+    if (out.length >= 2) return;
+    if (typeof u === 'string' && DATA_IMG_RE.test(u) && out.indexOf(u) < 0) {
+      out.push(u);
+    }
+  };
+  if (Array.isArray(p.screenshotDataUrls)) {
+    for (let i = 0; i < p.screenshotDataUrls.length; i++) {
+      pushUnique(p.screenshotDataUrls[i]);
+    }
+  }
+  if (typeof p.screenshotDataUrl === 'string') {
+    pushUnique(p.screenshotDataUrl);
+  }
+  return out;
+}
+
+function getRedoReviewScreenshotUrl(taskType, p) {
+  if (taskType !== 'objective_choice' && taskType !== 'banked_cloze' && taskType !== 'generic_exercise') {
+    return '';
+  }
+  const rf = p && p.redoFeedback;
+  if (!rf || typeof rf !== 'object') return '';
+  return (typeof rf.reviewScreenshotDataUrl === 'string' && DATA_IMG_RE.test(rf.reviewScreenshotDataUrl))
+    ? rf.reviewScreenshotDataUrl
+    : '';
 }
 
 function buildAiMessages(taskType, payload, customPrompt, opts) {
@@ -4351,48 +5693,54 @@ function buildAiMessages(taskType, payload, customPrompt, opts) {
   if (taskType === 'speaking_open') {
     const budget = inferSpeakingWordBudget(p);
     if (p.pageInfo) parts.push('【当前页码】' + clipAiText(p.pageInfo, 80));
+    if (p.audioTranscript) {
+      parts.push('【题内音频转写参考】\n' + clipAiText(p.audioTranscript, 6000));
+    }
+    appendOptionalMaterialsPrompt(parts, p);
     parts.push('【口语题目】\n' + (clipAiText(p.question, 6000) || '（题目内容为空，请结合常见英语口语话题给出通用示例结构）'));
     parts.push(
       '【字数与时长硬约束】请将 answer 严格控制在 ' + budget.minWords + '–' + budget.maxWords
       + ' 个英文单词（预计朗读时长 ' + budget.estSecText + '，绝不超过 ' + budget.hardCapWords + ' 词），'
       + (budget.kind === 'long_turn' ? '用 3–4 句精炼串联各要点，严禁超时。' : '只用 1–2 句直接给出观点与一个简短原因即可，严禁展开铺垫导致录音时间不够。')
     );
+    if (p.pronunciationRewriteHint) {
+      const rewriteNote = typeof p.pronunciationRewriteHint === 'string'
+        ? clipAiText(p.pronunciationRewriteHint, 1000)
+        : '上轮语音评测得分偏低，请改用更简单、常见、音节清晰且易于语音评测识别的基础高频英文词汇与短句重写回答，避免生僻词、专有名词、连读难词或长难从句。';
+      parts.push('【低分易读词汇重写要求（高优先级）】\n' + rewriteNote);
+    }
   } else if (taskType === 'objective_choice') {
-    if (p.materialText) {
-      parts.push('【阅读材料 / 听力原文】\n' + clipAiText(p.materialText, 6000));
-    }
-    if (Array.isArray(p.imageHints) && p.imageHints.length) {
-      parts.push('【页面图片说明】\n' + p.imageHints.map(function (h, i) {
-        return (i + 1) + '. ' + clipAiText(h, 300);
-      }).join('\n'));
-    }
-    if (Array.isArray(p.missingMaterials) && p.missingMaterials.length) {
-      parts.push('【材料缺失提示】\n' + p.missingMaterials.map(function (w) {
-        return '- ' + clipAiText(w, 240);
-      }).join('\n'));
-    }
+    appendOptionalMaterialsPrompt(parts, p);
     const items = Array.isArray(p.items) ? p.items : [];
     const lines = items.map(function (it, idx) {
       const no = (it && it.index != null) ? it.index : (idx + 1);
       const stem = clipAiText(it && it.stem, 2000);
+      const multiTag = (it && it.isMulti === true) ? ' 【多选题：可填多个大写字母，如 "AC"】' : '';
       const opts = Array.isArray(it && it.options) ? it.options.map(function (o) {
         return '  - ' + clipAiText(o, 400);
       }).join('\n') : '';
-      return '第 ' + no + ' 题：' + stem + (opts ? '\n' + opts : '');
+      return '第 ' + no + ' 题：' + stem + multiTag + (opts ? '\n' + opts : '');
     });
     parts.push('【题目列表】\n' + (lines.join('\n\n') || '（未提取到题目）'));
     const redoNoteOc = formatRedoFeedbackPrompt(p);
     if (redoNoteOc) parts.push(redoNoteOc);
   } else if (taskType === 'banked_cloze') {
     if (p.blankCount != null) parts.push('【空格数量】' + Number(p.blankCount));
-    parts.push('【短文内容】\n' + clipAiText(p.passage, 8000));
-    const wb = Array.isArray(p.wordBank)
-      ? p.wordBank.map(function (w) { return clipAiText(w, 120); }).join('\n')
-      : clipAiText(p.wordBank, 3000);
-    parts.push('【候选词库】\n' + wb);
+    appendOptionalMaterialsPrompt(parts, p);
+    const clozeGroups = Array.isArray(p.clozeGroups) ? p.clozeGroups : [p];
+    for (const group of clozeGroups) {
+      if (!group) continue;
+      if (Array.isArray(group.blankIndices)) parts.push('【本组空号】' + group.blankIndices.filter(Number.isInteger).join('、') + '（只能使用本组词库）');
+      parts.push('【短文内容】\n' + clipAiText(group.passage, 8000));
+      const wb = Array.isArray(group.wordBank)
+        ? group.wordBank.map(function (w) { return clipAiText(w, 120); }).join('\n')
+        : clipAiText(group.wordBank, 3000);
+      parts.push('【候选词库】\n' + wb);
+    }
     const redoNoteBc = formatRedoFeedbackPrompt(p);
     if (redoNoteBc) parts.push(redoNoteBc);
   } else if (taskType === 'short_answer') {
+    appendOptionalMaterialsPrompt(parts, p);
     if (p.question) parts.push('【题目要求】\n' + clipAiText(p.question, 4000));
     const items = Array.isArray(p.items) ? p.items : [];
     const lines = items.map(function (it, idx) {
@@ -4404,6 +5752,9 @@ function buildAiMessages(taskType, payload, customPrompt, opts) {
     if (p.pageInfo) parts.push('【当前页码】' + clipAiText(p.pageInfo, 80));
     if (Number(p.round) > 1) {
       parts.push('【当前闭环轮次】第 ' + Number(p.round) + ' 轮（请结合最新页面状态与反馈继续或修正）');
+    }
+    if (p.audioTranscript) {
+      parts.push('【页面音频转写参考】\n' + clipAiText(p.audioTranscript, 6000));
     }
     const visualTree = clipAiText(p.visualTree || '', 7500);
     if (visualTree) {
@@ -4465,6 +5816,8 @@ function buildAiMessages(taskType, payload, customPrompt, opts) {
     if (p.feedbackDiff) {
       parts.push('【上一轮执行后状态差异反馈（请针对未生效/报错项修正）】\n' + clipAiText(p.feedbackDiff, 3000));
     }
+    const redoNoteGe = formatRedoFeedbackPrompt(p);
+    if (redoNoteGe) parts.push(redoNoteGe);
   }
 
   // 答题任务的 system 前缀保持 100% 静态，最大化跨题/跨节的服务端前缀缓存命中
@@ -4477,28 +5830,47 @@ function buildAiMessages(taskType, payload, customPrompt, opts) {
 
   const userText = parts.join('\n\n');
   const allowVisionFlag = !(opts && opts.allowVision === false);
-  const DATA_IMG_RE = /^data:image\/(?:jpeg|jpg|png|webp);base64,[A-Za-z0-9+/=]+$/;
-  const shotUrl = (taskType === 'generic_exercise' && allowVisionFlag && typeof p.screenshotDataUrl === 'string'
-    && DATA_IMG_RE.test(p.screenshotDataUrl))
-    ? p.screenshotDataUrl
-    : '';
-  const redoShotUrl = ((taskType === 'objective_choice' || taskType === 'banked_cloze') && allowVisionFlag
-    && p.redoFeedback && typeof p.redoFeedback === 'object' && typeof p.redoFeedback.reviewScreenshotDataUrl === 'string'
-    && DATA_IMG_RE.test(p.redoFeedback.reviewScreenshotDataUrl))
-    ? p.redoFeedback.reviewScreenshotDataUrl
-    : '';
+  const shotUrls = allowVisionFlag ? collectPayloadScreenshotUrls(taskType, p) : [];
+  const redoShotUrl = allowVisionFlag ? getRedoReviewScreenshotUrl(taskType, p) : '';
+  const attachedShots = [];
+  const visionNotes = [];
+  if (shotUrls.length > 0 && redoShotUrl) {
+    attachedShots.push(shotUrls[0]);
+    attachedShots.push(redoShotUrl);
+    visionNotes.push(
+      taskType === 'generic_exercise'
+        ? '\n\n【附带视觉快照】第 1 张图片已用红色 [Cx] 角标标出交互控件位置，第 2 张图片为刚才提交后的平台判分复习页截图，请结合画面线索与文本信息精准修正错题。'
+        : '\n\n【附带题目与复习页视觉快照】第 1 张图片为题面截图，第 2 张图片为刚才提交后的平台判分复习页截图，请结合画面线索与文本信息精准修正错题。'
+    );
+  } else if (shotUrls.length > 0) {
+    for (let i = 0; i < shotUrls.length && i < 2; i++) {
+      attachedShots.push(shotUrls[i]);
+    }
+    if (taskType === 'generic_exercise') {
+      visionNotes.push(
+        attachedShots.length === 1
+          ? '\n\n【附带视觉快照】下方图片已用红色 [Cx] 角标标出交互控件位置，请结合视觉排版、图片内容与文本树准确作答。'
+          : ('\n\n【附带视觉快照（共 ' + attachedShots.length + ' 张）】下方图片已用红色 [Cx] 角标标出交互控件位置，请结合视觉排版、图片内容与文本树准确作答。')
+      );
+    } else {
+      visionNotes.push(
+        '\n\n【附带题目页面截图（共 ' + attachedShots.length + ' 张）】请结合图片中的配图、板书、图表或题面视觉线索与下方文本内容准确作答。'
+      );
+    }
+  } else if (redoShotUrl) {
+    attachedShots.push(redoShotUrl);
+    visionNotes.push(
+      '\n\n【附带上次提交复习页视觉快照】下方图片为刚才提交后的平台判分页面截图（含总分、红绿对错颜色/图标或题面细节），请结合画面中的判分线索与文本信息精准修正错题。'
+    );
+  }
 
-  const userContent = shotUrl
-    ? [
-        { type: 'text', text: userText + '\n\n【附带视觉快照】下方图片已用红色 [Cx] 角标标出交互控件位置，请结合视觉排版、图片内容与文本树准确作答。' },
-        { type: 'image_url', image_url: { url: shotUrl } }
-      ]
-    : (redoShotUrl
-      ? [
-          { type: 'text', text: userText + '\n\n【附带上次提交复习页视觉快照】下方图片为刚才提交后的平台判分页面截图（含总分、红绿对错颜色/图标或题面细节），请结合画面中的判分线索与文本信息精准修正错题。' },
-          { type: 'image_url', image_url: { url: redoShotUrl } }
-        ]
-      : userText);
+  let userContent = userText;
+  if (attachedShots.length > 0) {
+    userContent = [{ type: 'text', text: userText + visionNotes.join('') }];
+    for (let i = 0; i < attachedShots.length; i++) {
+      userContent.push({ type: 'image_url', image_url: { url: attachedShots[i] } });
+    }
+  }
 
   return [
     { role: 'system', content: sysContent },
@@ -4606,7 +5978,7 @@ function abortActiveAiRequests(reqId, tabId, opts) {
   for (let i = 0; i < keys.length; i++) {
     const k = keys[i];
     const entry = activeAiControllers.get(k);
-    if (!entry) continue;
+    if (!entry || (opts?.sttOnly && !entry.isStt)) continue;
     if (!allowAll && entry.tabId !== tabId) continue;
     activeAiControllers.delete(k);
     entry.abortedByUser = true;
@@ -4802,7 +6174,8 @@ async function requestChatCompletions(opts) {
       }
 
       const matchText = rawDetail === rawText ? rawDetail : (rawDetail + ' ' + rawText);
-      if (attempt < 2 && !(ac && ac.signal.aborted) && (Date.now() - t0) < timeoutMs) {
+      if (ac?.signal.aborted || Date.now() - t0 >= timeoutMs) throw new Error('AI 请求超时');
+      if (attempt < 2) {
         const compatBody = buildCompatRetryPatch(body, resp.status, matchText);
         if (compatBody) {
           body = compatBody;
@@ -4821,12 +6194,11 @@ async function requestChatCompletions(opts) {
       };
     }
 
-    const latencyMs = Date.now() - t0;
     let data;
     try {
       data = await resp.json();
     } catch (e) {
-      if (ac && ac.signal.aborted) throw e;
+      if (ac?.signal.aborted || Date.now() - t0 >= timeoutMs) throw e;
       if (opts.configVersion !== aiReqCfgVersion) return aiConfigChanged();
       if (ctrlEntry.abortedByUser) {
         return {
@@ -4840,7 +6212,7 @@ async function requestChatCompletions(opts) {
         ok: false,
         code: 'HTTP_ERROR',
         err: '接口返回的响应不是合法 JSON',
-        latencyMs: latencyMs
+        latencyMs: Date.now() - t0
       };
     }
     if (opts.configVersion !== aiReqCfgVersion) return aiConfigChanged();
@@ -4852,6 +6224,8 @@ async function requestChatCompletions(opts) {
         latencyMs: Date.now() - t0
       };
     }
+    const latencyMs = Date.now() - t0;
+    if (ac?.signal.aborted || latencyMs >= timeoutMs) throw new Error('AI 请求超时');
     if (!data || !Array.isArray(data.choices) || !data.choices.length) {
       return {
         ok: false,
@@ -4877,11 +6251,12 @@ async function requestChatCompletions(opts) {
         latencyMs: latencyMs
       };
     }
-    if ((ac && ac.signal.aborted) || (e && e.name === 'AbortError')) {
+    if (ac?.signal.aborted || latencyMs >= timeoutMs || e?.name === 'AbortError') {
       return {
         ok: false,
         code: 'TIMEOUT',
         err: '请求超时（' + Math.round(timeoutMs / 1000) + ' 秒）',
+        attemptTimeoutMs: timeoutMs,
         latencyMs: latencyMs
       };
     }
@@ -4972,6 +6347,633 @@ async function handleAiTest(msg, sender) {
     modelFamilyLabel: personaInfo.modelInfo.label,
     personaAvailable: personaInfo.personaAvailable,
     personaLoaded: personaInfo.personaLoaded,
+    latencyMs: res.latencyMs
+  };
+}
+
+const MAX_STT_AUDIO_BYTES = 25 * 1024 * 1024;
+
+function buildSilentTestWavBytes() {
+  const dataLen = 12800;
+  const buf = new Uint8Array(44 + dataLen);
+  const putStr = function (off, str) {
+    for (let i = 0; i < str.length; i++) buf[off + i] = str.charCodeAt(i);
+  };
+  const putU32 = function (off, v) {
+    buf[off] = v & 255;
+    buf[off + 1] = (v >>> 8) & 255;
+    buf[off + 2] = (v >>> 16) & 255;
+    buf[off + 3] = (v >>> 24) & 255;
+  };
+  const putU16 = function (off, v) {
+    buf[off] = v & 255;
+    buf[off + 1] = (v >>> 8) & 255;
+  };
+  putStr(0, 'RIFF');
+  putU32(4, 36 + dataLen);
+  putStr(8, 'WAVE');
+  putStr(12, 'fmt ');
+  putU32(16, 16);
+  putU16(20, 1);
+  putU16(22, 1);
+  putU32(24, 16000);
+  putU32(28, 32000);
+  putU16(32, 2);
+  putU16(34, 16);
+  putStr(36, 'data');
+  putU32(40, dataLen);
+  return buf;
+}
+
+function readResponseMediaType(response) {
+  return String(response.headers?.get('content-type') || '').split(';')[0].trim().toLowerCase();
+}
+
+function isAudioTransferType(type) {
+  return !type || type === 'application/octet-stream' || type === 'binary/octet-stream' ||
+    type.startsWith('audio/') || ['application/ogg', 'application/mp4', 'video/ogg', 'video/mp4', 'video/webm'].includes(type);
+}
+
+function detectSttAudioMeta(bytes) {
+  const matches = function (signature, offset = 0) {
+    if (bytes.length < offset + signature.length) return false;
+    for (let i = 0; i < signature.length; i++) {
+      if (bytes[offset + i] !== signature.charCodeAt(i)) return false;
+    }
+    return true;
+  };
+  if ((matches('RIFF') || matches('RF64')) && matches('WAVE', 8)) {
+    return { mimeType: 'audio/wav', fileName: 'audio.wav', format: 'wav' };
+  }
+  if (matches('OggS')) return { mimeType: 'audio/ogg', fileName: 'audio.ogg', format: 'ogg' };
+  if (matches('fLaC')) return { mimeType: 'audio/flac', fileName: 'audio.flac', format: 'flac' };
+  if (matches('ftyp', 4)) return { mimeType: 'audio/mp4', fileName: 'audio.m4a', format: 'm4a' };
+  if (bytes[0] === 0x1a && bytes[1] === 0x45 && bytes[2] === 0xdf && bytes[3] === 0xa3) {
+    return { mimeType: 'audio/webm', fileName: 'audio.webm', format: 'webm' };
+  }
+  if (bytes.length >= 7 && bytes[0] === 0xff && (bytes[1] & 0xf6) === 0xf0) {
+    return { mimeType: 'audio/aac', fileName: 'audio.aac', format: 'aac' };
+  }
+  if (matches('ID3') || (bytes.length >= 4 && bytes[0] === 0xff &&
+      (bytes[1] & 0xe0) === 0xe0 && (bytes[1] & 0x18) !== 0x08 &&
+      (bytes[1] & 0x06) !== 0 && (bytes[2] & 0xf0) !== 0xf0 && (bytes[2] & 0x0c) !== 0x0c)) {
+    return { mimeType: 'audio/mpeg', fileName: 'audio.mp3', format: 'mp3' };
+  }
+  return null;
+}
+
+function discardSttAudioResponse(response) {
+  try { Promise.resolve(response.body?.cancel?.()).catch(function () {}); } catch (e) { /* ignore */ }
+}
+
+async function readSttAudioStream(response, signal) {
+  const length = Number(response.headers?.get('content-length'));
+  if (length > MAX_STT_AUDIO_BYTES) {
+    discardSttAudioResponse(response);
+    return { ok: false, code: 'AUDIO_TOO_LARGE', err: '音频文件超过 25MB 限制' };
+  }
+  const reader = response.body?.getReader?.();
+  if (!reader) return { ok: false, code: 'INVALID_AUDIO', err: '音频响应没有可读取的正文' };
+  let totalBytes = 0;
+  const chunks = [];
+  let drained = false;
+  try {
+    while (!signal?.aborted) {
+      const { done, value } = await reader.read();
+      if (done) {
+        drained = true;
+        return { ok: true, bytes: joinChunks(chunks) };
+      }
+      totalBytes += value.byteLength;
+      if (totalBytes > MAX_STT_AUDIO_BYTES) {
+        return { ok: false, code: 'AUDIO_TOO_LARGE', err: '音频文件超过 25MB 限制' };
+      }
+      chunks.push(value);
+    }
+    return { ok: false, code: 'TIMEOUT', err: '下载语音转写音频超时' };
+  } finally {
+    if (!drained) {
+      try { Promise.resolve(reader.cancel()).catch(function () {}); } catch (e) { /* ignore */ }
+    }
+    reader.releaseLock();
+  }
+}
+
+function isMediaRedirectResponse(response) {
+  return response.type === 'opaqueredirect' || (response.status >= 300 && response.status < 400);
+}
+
+function isInputAudioUnsupportedError(status, errText) {
+  if (status !== 400 && status !== 404 && status !== 415 && status !== 422) return false;
+  const msg = String(errText || '');
+  return /(?:input_audio|unknown variant|audio.*(?:not supported|unsupported|invalid|not allowed)|not support.*audio|invalid.*content.*type)/i.test(msg);
+}
+
+async function validateSttConfigForRequest(cfg) {
+  const sttMode = normalizeSttMode(cfg && cfg.sttMode, 'custom');
+  if (sttMode === 'reuse_main') {
+    if (!cfg || !cfg.baseUrl) {
+      return { ok: false, code: 'NO_CONFIG', err: '尚未配置主 AI 接口地址 (Base URL)' };
+    }
+    const mainEp = normalizeAiEndpoint(cfg.baseUrl);
+    if (!mainEp.ok) {
+      return { ok: false, code: 'INVALID_URL', err: mainEp.err || '主 AI 接口地址不合法' };
+    }
+    const effModel = String(cfg.sttModel || cfg.model || '').trim();
+    if (!effModel) {
+      return { ok: false, code: 'NO_CONFIG', err: '尚未配置语音转写模型或主 AI 模型' };
+    }
+    if (!mainEp.isLocal && !cfg.apiKey) {
+      return { ok: false, code: 'NO_CONFIG', err: '尚未配置主 AI API Key' };
+    }
+    const granted = await hasHostPermission(mainEp.originPattern);
+    if (!granted) {
+      return {
+        ok: false,
+        code: 'NO_PERMISSION',
+        err: '尚未获得域名访问授权 (' + mainEp.originPattern + ')，请前往 AI 设置页授权'
+      };
+    }
+    const sttEp = normalizeSttEndpoint(cfg.baseUrl);
+    return { ok: true, cfg: cfg, sttMode: sttMode, mainEp: mainEp, sttEp: sttEp.ok ? sttEp : null };
+  }
+
+  if (!cfg || !cfg.sttBaseUrl) {
+    return { ok: false, code: 'NO_CONFIG', err: '尚未配置语音转写接口地址 (Base URL)' };
+  }
+  const sttEp = normalizeSttEndpoint(cfg.sttBaseUrl);
+  if (!sttEp.ok) {
+    return { ok: false, code: 'INVALID_URL', err: sttEp.err || '语音转写接口地址不合法' };
+  }
+  if (!cfg.sttModel) {
+    return { ok: false, code: 'NO_CONFIG', err: '尚未配置语音转写模型 (Model)' };
+  }
+  if (!sttEp.isLocal && !cfg.sttApiKey) {
+    return { ok: false, code: 'NO_CONFIG', err: '尚未配置语音转写 API Key' };
+  }
+  const granted = await hasHostPermission(sttEp.originPattern);
+  if (!granted) {
+    return {
+      ok: false,
+      code: 'NO_PERMISSION',
+      err: '尚未获得转写域名访问授权 (' + sttEp.originPattern + ')，请前往 AI 设置页授权'
+    };
+  }
+  return { ok: true, cfg: cfg, sttMode: sttMode, mainEp: null, sttEp: sttEp };
+}
+
+function buildMultipartSttRequest(audioBytes, mimeType, fileName, modelName) {
+  if (typeof FormData === 'function' && typeof Blob === 'function') {
+    const fd = new FormData();
+    fd.append('file', new Blob([audioBytes], { type: mimeType }), fileName);
+    fd.append('model', modelName);
+    return { body: fd, contentType: '' };
+  }
+  const boundary = '----UnipusSttBoundary' + Math.random().toString(36).slice(2);
+  const enc = new TextEncoder();
+  const safeFile = String(fileName || 'audio.wav').replace(/["\r\n]/g, '_');
+  const head = enc.encode(
+    '--' + boundary + '\r\n'
+    + 'Content-Disposition: form-data; name="file"; filename="' + safeFile + '"\r\n'
+    + 'Content-Type: ' + mimeType + '\r\n\r\n'
+  );
+  const tail = enc.encode(
+    '\r\n--' + boundary + '\r\n'
+    + 'Content-Disposition: form-data; name="model"\r\n\r\n'
+    + modelName + '\r\n'
+    + '--' + boundary + '--\r\n'
+  );
+  return {
+    body: joinChunks([head, audioBytes, tail]),
+    contentType: 'multipart/form-data; boundary=' + boundary
+  };
+}
+
+async function requestAudioTranscription(opts) {
+  const cfg = (opts && opts.cfg) ? opts.cfg : {};
+  const sttMode = normalizeSttMode(cfg.sttMode, 'custom');
+  const mainEp = (opts && opts.mainEp) || (cfg.baseUrl ? normalizeAiEndpoint(cfg.baseUrl) : { ok: false });
+  const sttEp = (opts && opts.sttEp) || (sttMode === 'reuse_main'
+    ? (cfg.baseUrl ? normalizeSttEndpoint(cfg.baseUrl) : { ok: false })
+    : (cfg.sttBaseUrl ? normalizeSttEndpoint(cfg.sttBaseUrl) : { ok: false }));
+  const audioBytes = (opts && opts.audioBytes instanceof Uint8Array) ? opts.audioBytes : new Uint8Array(0);
+  if (!audioBytes.length) {
+    return { ok: false, code: 'INVALID_AUDIO', err: '音频数据为空', latencyMs: 0 };
+  }
+  const mimeType = (opts && opts.mimeType) || 'audio/wav';
+  const fileName = (opts && opts.fileName) || 'audio.wav';
+  const audioFormat = (opts && opts.audioFormat) || (mimeType.indexOf('wav') >= 0 ? 'wav' : 'mp3');
+  const timeoutMs = (opts && opts.timeoutMs) || 30000;
+  const reqId = (opts && opts.reqId) ? String(opts.reqId).trim() : '';
+  const tabId = (opts && typeof opts.tabId === 'number') ? opts.tabId : null;
+  if (consumePendingAbortedReq(reqId, tabId)) {
+    return { ok: false, code: 'ABORTED', err: '已中止语音转写请求', latencyMs: 0 };
+  }
+  const t0 = Date.now();
+  const ac = typeof AbortController === 'function' ? new AbortController() : null;
+  const ctrlKey = reqId || ('_stt_' + (++aiCtrlSeq));
+  const ctrlEntry = { ac: ac, tabId: tabId, reqId: reqId, abortedByUser: false, isStt: true };
+  if (ac) {
+    activeAiControllers.set(ctrlKey, ctrlEntry);
+  }
+  const timer = ac ? setTimeout(function () { try { ac.abort(); } catch (e) {} }, timeoutMs) : null;
+
+  const effApiKey = sttMode === 'reuse_main' ? cfg.apiKey : cfg.sttApiKey;
+  const rawSttModel = String(cfg.sttModel || '').trim();
+  const mainModel = String(cfg.model || '').trim();
+  const isMultimodalKw = rawSttModel.toLowerCase() === 'multimodal';
+  const isNativeAudioChatModel = function (m) {
+    return /(?:^|[-_./:])(?:audio|omni|multimodal)(?:$|[-_./:\d])|^gemini/i.test(String(m || '').trim());
+  };
+  const shouldTryInputAudio = sttMode === 'reuse_main' && mainEp && mainEp.ok && Boolean(mainModel) && (
+    isMultimodalKw ||
+    (!rawSttModel && isNativeAudioChatModel(mainModel)) ||
+    (rawSttModel && !/(?:whisper|sensevoice|paraformer|transcribe|asr)/i.test(rawSttModel) && isNativeAudioChatModel(rawSttModel))
+  );
+
+  const readHttpErrorDetail = async function (resp) {
+    let rawDetail = '';
+    let rawText = '';
+    try {
+      rawText = await resp.text();
+      try {
+        const errJson = JSON.parse(rawText);
+        rawDetail = (errJson && errJson.error && errJson.error.message) || (errJson && errJson.message) || rawText;
+      } catch (e2) {
+        rawDetail = rawText;
+      }
+    } catch (e3) {
+      if (ac && ac.signal.aborted) throw e3;
+    }
+    return rawDetail === rawText ? rawDetail : (rawDetail + ' ' + rawText);
+  };
+
+  const checkTranscriptionDeadline = function () {
+    if (ctrlEntry.abortedByUser || ac?.signal.aborted || Date.now() - t0 >= timeoutMs) {
+      throw new Error('语音转写已结束');
+    }
+  };
+
+  const transcriptResult = function (text, model) {
+    if (typeof text !== 'string' || /^\s*<(?:!|\/?[a-z][\w-]*(?:\s|\/?>))/i.test(text)) {
+      return { ok: false, code: 'INVALID_STT_RESPONSE', err: '转写服务没有返回可识别的转写文本' };
+    }
+    const cleaned = text.trim();
+    if (!cleaned && !opts.allowEmptyTranscript) {
+      return { ok: false, code: 'EMPTY_TRANSCRIPT', err: '转写服务未识别到语音正文' };
+    }
+    return { ok: true, text: cleaned, model: model, latencyMs: Date.now() - t0 };
+  };
+
+  const runMultipartOnce = async function (targetUrl, targetModel) {
+    checkTranscriptionDeadline();
+    const mp = buildMultipartSttRequest(audioBytes, mimeType, fileName, targetModel);
+    const headers = {};
+    if (effApiKey) headers.Authorization = 'Bearer ' + effApiKey;
+    if (mp.contentType) headers['Content-Type'] = mp.contentType;
+    const fetchOpts = { method: 'POST', headers: headers, body: mp.body, redirect: 'error' };
+    if (ac) fetchOpts.signal = ac.signal;
+    const resp = await fetch(targetUrl, fetchOpts);
+    checkTranscriptionDeadline();
+    if (!resp.ok) {
+      const detail = await readHttpErrorDetail(resp);
+      checkTranscriptionDeadline();
+      return {
+        ok: false,
+        code: 'HTTP_ERROR',
+        status: resp.status,
+        err: 'HTTP ' + resp.status + (detail ? ': ' + clipAiText(detail, 240) : ''),
+        latencyMs: Date.now() - t0
+      };
+    }
+    const rawBody = await resp.text();
+    checkTranscriptionDeadline();
+    const type = readResponseMediaType(resp);
+    if (type === 'text/html' || type === 'application/xhtml+xml') return transcriptResult(null, targetModel);
+    let parsedText = null;
+    try {
+      const json = JSON.parse(rawBody);
+      if (json && !json.error) {
+        if (typeof json.text === 'string') parsedText = json.text;
+        else if (typeof json.transcript === 'string') parsedText = json.transcript;
+      }
+    } catch (eJson) {
+      if (type === 'text/plain' && !/^\s*[\[{]/.test(rawBody)) parsedText = rawBody;
+    }
+    return transcriptResult(parsedText, targetModel);
+  };
+
+  try {
+    if (shouldTryInputAudio) {
+      const chatModel = isMultimodalKw ? mainModel : (rawSttModel || mainModel);
+      const headers = { 'Content-Type': 'application/json' };
+      if (effApiKey) headers.Authorization = 'Bearer ' + effApiKey;
+      const body = {
+        model: chatModel,
+        temperature: 0,
+        max_tokens: 2048,
+        messages: [
+          {
+            role: 'user',
+            content: [
+              {
+                type: 'text',
+                text: 'Please transcribe the spoken English audio accurately. Output ONLY the exact verbatim transcript text without commentary, timestamps, or formatting.'
+              },
+              {
+                type: 'input_audio',
+                input_audio: { data: toBase64(audioBytes), format: audioFormat }
+              }
+            ]
+          }
+        ]
+      };
+      const fetchOpts = { method: 'POST', headers: headers, body: JSON.stringify(body), redirect: 'error' };
+      if (ac) fetchOpts.signal = ac.signal;
+      const resp = await fetch(mainEp.chatUrl, fetchOpts);
+      checkTranscriptionDeadline();
+      if (resp.ok) {
+        let data;
+        try {
+          data = await resp.json();
+        } catch (e) {
+          checkTranscriptionDeadline();
+          return transcriptResult(null, chatModel);
+        }
+        checkTranscriptionDeadline();
+        const choice = Array.isArray(data?.choices) ? data.choices[0] : null;
+        const content = choice?.message?.content ?? choice?.delta?.content ?? choice?.text;
+        const hasText = typeof content === 'string' || (Array.isArray(content) && content.some(function (part) {
+          return typeof part === 'string' || typeof part?.text === 'string';
+        }));
+        if (data?.error || !hasText || choice.finish_reason === 'length') return transcriptResult(null, chatModel);
+        const extracted = extractChoiceText(data);
+        return transcriptResult(stripThinkTags(extracted.content), data.model || chatModel);
+      }
+      const errDetail = await readHttpErrorDetail(resp);
+      checkTranscriptionDeadline();
+      if (sttEp && sttEp.ok && isInputAudioUnsupportedError(resp.status, errDetail)) {
+        const fallbackModel = (rawSttModel && !isMultimodalKw) ? rawSttModel : (mainModel || 'whisper-1');
+        return await runMultipartOnce(sttEp.transcribeUrl, fallbackModel);
+      }
+      return {
+        ok: false,
+        code: 'HTTP_ERROR',
+        status: resp.status,
+        err: 'HTTP ' + resp.status + (errDetail ? ': ' + clipAiText(errDetail, 240) : ''),
+        latencyMs: Date.now() - t0
+      };
+    }
+
+    if (!sttEp || !sttEp.ok) {
+      return { ok: false, code: 'NO_CONFIG', err: '尚未配置有效的语音转写接口地址', latencyMs: Date.now() - t0 };
+    }
+    const targetModel = sttMode === 'reuse_main' ? (rawSttModel || mainModel) : rawSttModel;
+    return await runMultipartOnce(sttEp.transcribeUrl, targetModel);
+  } catch (e) {
+    const latencyMs = Date.now() - t0;
+    if (ctrlEntry.abortedByUser) {
+      return { ok: false, code: 'ABORTED', err: '已中止语音转写请求', latencyMs: latencyMs };
+    }
+    if (ac?.signal.aborted || latencyMs >= timeoutMs || e?.name === 'AbortError') {
+      return { ok: false, code: 'TIMEOUT', err: '请求超时（' + Math.round(timeoutMs / 1000) + ' 秒）', latencyMs: latencyMs };
+    }
+    return { ok: false, code: 'NETWORK', err: '网络请求失败：' + String((e && e.message) || e), latencyMs: latencyMs };
+  } finally {
+    if (timer) clearTimeout(timer);
+    if (activeAiControllers.get(ctrlKey) === ctrlEntry) {
+      activeAiControllers.delete(ctrlKey);
+    }
+  }
+}
+
+async function handleAiSttTest(msg, sender) {
+  const data = await snapshotAiConfig();
+  const saved = data.cfg;
+  const sc = (msg && msg.sttConfig && typeof msg.sttConfig === 'object')
+    ? msg.sttConfig
+    : ((msg && msg.config && typeof msg.config === 'object') ? msg.config : null);
+  const mc = (msg && msg.mainConfig && typeof msg.mainConfig === 'object') ? msg.mainConfig : null;
+
+  const nextSttMode = normalizeSttMode(sc && sc.sttMode, saved.sttMode);
+  const hasExplicitMainKey = Boolean(mc && mc.apiKey !== undefined && mc.apiKey !== null);
+  const hasExplicitSttKey = Boolean(sc && sc.sttApiKey !== undefined && sc.sttApiKey !== null);
+  const hasExplicitNeededKey = nextSttMode === 'reuse_main' ? hasExplicitMainKey : hasExplicitSttKey;
+
+  const expectedRevRaw = (msg && msg.expectedRevision !== undefined && msg.expectedRevision !== null && msg.expectedRevision !== '')
+    ? msg.expectedRevision
+    : (sc && sc.expectedRevision !== undefined && sc.expectedRevision !== null && sc.expectedRevision !== '' ? sc.expectedRevision : undefined);
+  if (!hasExplicitNeededKey && expectedRevRaw !== undefined) {
+    const currentRevision = Math.max(parseConfigRevision(saved.revision, 0), aiCfgRevisionMem || 0);
+    const expectedRev = Number(expectedRevRaw);
+    if (!Number.isFinite(expectedRev) || expectedRev !== currentRevision) {
+      return {
+        ok: false,
+        code: 'CONFIG_CONFLICT',
+        currentRevision: currentRevision,
+        err: '配置已在其他页面被修改或清空，请刷新当前设置页后再测试转写连接'
+      };
+    }
+  }
+
+  const hasMainBase = Boolean(mc && mc.baseUrl !== undefined && mc.baseUrl !== null);
+  const nextMainBase = hasMainBase ? String(mc.baseUrl).trim() : saved.baseUrl;
+  const canReuseMainKey = !hasMainBase || (!!nextMainBase && !!saved.baseUrl && isSameExactOrigin(nextMainBase, saved.baseUrl));
+  const nextMainKey = hasExplicitMainKey ? String(mc.apiKey).trim() : (canReuseMainKey ? saved.apiKey : '');
+
+  const hasSttBase = Boolean(sc && sc.sttBaseUrl !== undefined && sc.sttBaseUrl !== null);
+  const nextSttBase = hasSttBase ? String(sc.sttBaseUrl).trim() : saved.sttBaseUrl;
+  const canReuseSttKey = !hasSttBase || (!!nextSttBase && !!saved.sttBaseUrl && isSameExactOrigin(nextSttBase, saved.sttBaseUrl));
+  const nextSttKey = hasExplicitSttKey ? String(sc.sttApiKey).trim() : (canReuseSttKey ? saved.sttApiKey : '');
+
+  const testCfg = {
+    baseUrl: nextMainBase,
+    apiKey: nextMainKey,
+    model: (mc && mc.model !== undefined && mc.model !== null) ? String(mc.model).trim() : saved.model,
+    sttEnabled: true,
+    sttMode: nextSttMode,
+    sttBaseUrl: nextSttBase,
+    sttApiKey: nextSttKey,
+    sttModel: (sc && sc.sttModel !== undefined && sc.sttModel !== null) ? String(sc.sttModel).trim() : saved.sttModel
+  };
+
+  const check = await validateSttConfigForRequest(testCfg);
+  if (!check.ok) return check;
+  if (data.sttVersion !== sttReqCfgVersion) return aiConfigChanged();
+
+  const reqId = String((msg && msg.reqId) || '').trim();
+  const tabId = (sender && sender.tab && typeof sender.tab.id === 'number') ? sender.tab.id : null;
+  const res = await requestAudioTranscription({
+    cfg: check.cfg,
+    mainEp: check.mainEp,
+    sttEp: check.sttEp,
+    audioBytes: buildSilentTestWavBytes(),
+    mimeType: 'audio/wav',
+    fileName: 'test-silence.wav',
+    audioFormat: 'wav',
+    timeoutMs: 20000,
+    allowEmptyTranscript: true,
+    reqId: reqId,
+    tabId: tabId
+  });
+  if (!res.ok) {
+    return { ok: false, code: res.code, err: res.err };
+  }
+  return {
+    ok: true,
+    model: res.model,
+    text: res.text,
+    latencyMs: res.latencyMs
+  };
+}
+
+async function handleTranscribeAudio(msg, sender, tabId) {
+  const startedAt = Date.now();
+  const requestDeadline = Math.min(startedAt + 45000, Number.isFinite(msg?.requestDeadlineAt) ? msg.requestDeadlineAt : Infinity);
+  const remainingMs = function () { return requestDeadline - Date.now(); };
+  const reqId = String(msg?.reqId || '').trim();
+  const tabAbortSeq = getTabAbortSeq(tabId);
+  const data = await snapshotAiConfig();
+  const interruption = function () {
+    if (consumePendingAbortedReq(reqId, tabId) || getTabAbortSeq(tabId) !== tabAbortSeq) {
+      return { ok: false, code: 'ABORTED', err: '已中止语音转写请求' };
+    }
+    if (data.sttVersion !== sttReqCfgVersion) return aiConfigChanged();
+    if (remainingMs() <= 0) return { ok: false, code: 'TIMEOUT', err: '语音转写等待超时' };
+    return null;
+  };
+  const beforeCheck = interruption();
+  if (beforeCheck) return beforeCheck;
+  if (msg?.configStamp && String(msg.configStamp) !== data.stamp) return aiConfigChanged();
+  if (!data.cfg.sttEnabled) {
+    return { ok: false, code: 'STT_DISABLED', err: '尚未开启听力音频自动转写，请前往 AI 设置页开启并配置 STT 服务' };
+  }
+  const check = await validateSttConfigForRequest(data.cfg);
+  if (!check.ok) return check;
+
+  const beforeDownload = interruption();
+  if (beforeDownload) return beforeDownload;
+
+  let audioBytes = null;
+  if (msg && typeof msg.audioUrl === 'string' && msg.audioUrl.trim()) {
+    const audioUrl = msg.audioUrl.trim();
+    if (!isAllowedAudioUrl(audioUrl)) {
+      return { ok: false, code: 'BLOCKED_HOST', err: 'blocked-host' };
+    }
+    const tries = [{ credentials: 'include' }, { credentials: 'omit' }];
+    let lastErr = '';
+    for (let i = 0; i < tries.length; i++) {
+      const beforeTry = interruption();
+      if (beforeTry) return beforeTry;
+      const downloadLimit = Math.min(20000, remainingMs());
+      const ac = typeof AbortController === 'function' ? new AbortController() : null;
+      const dlKey = reqId || ('_sttdl_' + (++aiCtrlSeq));
+      const dlEntry = { ac: ac, tabId: tabId, reqId: reqId, abortedByUser: false, isStt: true };
+      if (ac) activeAiControllers.set(dlKey, dlEntry);
+      const timer = ac ? setTimeout(function () { try { ac.abort(); } catch (e) {} }, downloadLimit) : null;
+      try {
+        // 由浏览器停在 30x，避免先跟随到未校验的地址再检查回包。
+        const r = await fetch(audioUrl, { credentials: tries[i].credentials, redirect: 'manual', signal: ac?.signal });
+        if (dlEntry.abortedByUser) {
+          return { ok: false, code: 'ABORTED', err: '已中止语音转写请求' };
+        }
+        if (isMediaRedirectResponse(r)) {
+          discardSttAudioResponse(r);
+          return { ok: false, code: 'AUDIO_REDIRECT', err: '音频地址发生重定向，请使用平台给出的直接音频地址' };
+        }
+        if (r.url && !isAllowedAudioUrl(r.url)) {
+          discardSttAudioResponse(r);
+          return { ok: false, code: 'BLOCKED_HOST', err: 'blocked-host' };
+        }
+        if (!r.ok) {
+          discardSttAudioResponse(r);
+          lastErr = 'http-' + r.status;
+          continue;
+        }
+        if (!isAudioTransferType(readResponseMediaType(r))) {
+          discardSttAudioResponse(r);
+          return { ok: false, code: 'INVALID_AUDIO', err: '音频地址返回了非音频内容' };
+        }
+        const download = await readSttAudioStream(r, ac?.signal);
+        if (dlEntry.abortedByUser) return { ok: false, code: 'ABORTED', err: '已中止语音转写请求' };
+        const afterRead = interruption();
+        if (afterRead) return afterRead;
+        if (ac?.signal.aborted) {
+          lastErr = 'timeout';
+          continue;
+        }
+        if (!download.ok) return download;
+        if (!download.bytes.byteLength) {
+          lastErr = 'empty';
+          continue;
+        }
+        audioBytes = download.bytes;
+        break;
+      } catch (e) {
+        if (dlEntry.abortedByUser) {
+          return { ok: false, code: 'ABORTED', err: '已中止语音转写请求' };
+        }
+        lastErr = (e && e.name === 'AbortError') ? 'timeout' : String((e && e.message) || e);
+      } finally {
+        if (timer) clearTimeout(timer);
+        if (activeAiControllers.get(dlKey) === dlEntry) activeAiControllers.delete(dlKey);
+      }
+    }
+    if (!audioBytes) {
+      return interruption() || { ok: false, code: 'AUDIO_FETCH_FAILED', err: '获取音频失败：' + (lastErr || 'empty') };
+    }
+  } else if (msg && typeof msg.audioBase64 === 'string' && msg.audioBase64.trim()) {
+    let encoded = msg.audioBase64.trim();
+    if (encoded.startsWith('data:')) {
+      const prefix = encoded.match(/^data:([^;,]*);base64,/i);
+      if (!prefix || !isAudioTransferType(prefix[1].toLowerCase())) {
+        return { ok: false, code: 'INVALID_AUDIO', err: '音频 Base64 类型无效' };
+      }
+      encoded = encoded.slice(prefix[0].length);
+    }
+    encoded = encoded.replace(/\s+/g, '');
+    const baseLength = encoded.replace(/={1,2}$/, '').length;
+    if (Math.floor(baseLength * 3 / 4) > MAX_STT_AUDIO_BYTES) {
+      return { ok: false, code: 'AUDIO_TOO_LARGE', err: '音频文件超过 25MB 限制' };
+    }
+    if (baseLength % 4 === 1 || (encoded.length !== baseLength && encoded.length % 4 !== 0) ||
+        !/^[A-Za-z0-9+/]+={0,2}$/.test(encoded)) {
+      return { ok: false, code: 'INVALID_AUDIO', err: '音频 Base64 内容为空或无效' };
+    }
+    try {
+      audioBytes = base64ToBytes(encoded);
+    } catch (e) {
+      return { ok: false, code: 'INVALID_AUDIO', err: '音频 Base64 内容为空或无效' };
+    }
+  } else {
+    return { ok: false, code: 'INVALID_AUDIO', err: '缺少有效的 audioUrl 或 audioBase64' };
+  }
+
+  const beforeUpload = interruption();
+  if (beforeUpload) return beforeUpload;
+  const audioMeta = detectSttAudioMeta(audioBytes);
+  if (!audioMeta) return { ok: false, code: 'INVALID_AUDIO', err: '音频内容不是支持的语音格式' };
+  const res = await requestAudioTranscription({
+    cfg: check.cfg,
+    mainEp: check.mainEp,
+    sttEp: check.sttEp,
+    audioBytes: audioBytes,
+    mimeType: audioMeta.mimeType,
+    fileName: audioMeta.fileName,
+    audioFormat: audioMeta.format,
+    timeoutMs: Math.min(30000, remainingMs()),
+    reqId: reqId,
+    tabId: tabId
+  });
+  const afterUpload = interruption();
+  if (afterUpload) return afterUpload;
+  if (!res.ok) {
+    return { ok: false, code: res.code, err: res.err };
+  }
+  return {
+    ok: true,
+    transcript: res.text,
+    model: res.model,
     latencyMs: res.latencyMs
   };
 }
@@ -5217,6 +7219,7 @@ function isVisionUnsupportedError(status, errText) {
 }
 
 async function handleAiChat(msg, sender) {
+  const startedAt = Date.now();
   const taskType = msg && typeof msg.taskType === 'string' ? msg.taskType.trim() : '';
   if (!Object.prototype.hasOwnProperty.call(AI_SYSTEM_PROMPTS, taskType)) {
     return { ok: false, code: 'INVALID_TASK', err: '不支持的 AI 任务类型' };
@@ -5234,6 +7237,9 @@ async function handleAiChat(msg, sender) {
     ? Math.max(0, Math.min(3, Math.round(maxRetriesRaw)))
     : 1;
   const allowFallback = msg.allowFallback !== false;
+  const requestDeadline = Math.min(startedAt + 48000 + maxTransientRetries * 15000,
+    Number.isFinite(msg.requestDeadlineAt) ? msg.requestDeadlineAt : Infinity);
+  const remainingMs = function () { return requestDeadline - Date.now(); };
   let safePayload = msg.payload && typeof msg.payload === 'object' ? msg.payload : {};
   const actualSig = await getBgAiServiceSignature(check.ep);
   if (taskType === 'free_chat' && Array.isArray(safePayload.history) && safePayload.history.length > 0) {
@@ -5275,17 +7281,18 @@ async function handleAiChat(msg, sender) {
   }
   const personaInfo = resolvePersonaEnabled(check.cfg, check.ep);
   const visionKey = actualSig + '|' + String(check.cfg.model || '').trim().toLowerCase();
-  const hasGenericShotPayload = taskType === 'generic_exercise' && typeof safePayload.screenshotDataUrl === 'string' && safePayload.screenshotDataUrl.indexOf('data:image/') === 0;
-  const hasRedoShotPayload = (taskType === 'objective_choice' || taskType === 'banked_cloze') &&
-    safePayload.redoFeedback && typeof safePayload.redoFeedback === 'object' &&
-    typeof safePayload.redoFeedback.reviewScreenshotDataUrl === 'string' &&
-    safePayload.redoFeedback.reviewScreenshotDataUrl.indexOf('data:image/') === 0;
-  const hasShotPayload = hasGenericShotPayload || hasRedoShotPayload;
+  const shotUrls = collectPayloadScreenshotUrls(taskType, safePayload);
+  const redoShotUrl = getRedoReviewScreenshotUrl(taskType, safePayload);
+  const hasGenericShotPayload = taskType === 'generic_exercise' && shotUrls.length > 0;
+  const hasTaskShotPayload = !hasGenericShotPayload && shotUrls.length > 0;
+  const hasRedoShotPayload = Boolean(redoShotUrl);
+  const hasShotPayload = hasGenericShotPayload || hasTaskShotPayload || hasRedoShotPayload;
   // 关闭自动降级（allowFallback === false）时绝不读取 visionUnsupportedCache 或模型清单跳过视觉
   if (hasShotPayload && allowFallback) {
     await ensureVisionUnsupportedHydrated();
   }
-  let allowVision = hasShotPayload && (!allowFallback || (!visionUnsupportedCache.has(visionKey) && !(hasRedoShotPayload && isKnownTextOnlyModel(check.cfg, personaInfo.modelInfo))));
+  const skipKnownTextOnly = !hasGenericShotPayload && isKnownTextOnlyModel(check.cfg, personaInfo.modelInfo);
+  let allowVision = hasShotPayload && (!allowFallback || (!visionUnsupportedCache.has(visionKey) && !skipKnownTextOnly));
   let visionFallback = hasShotPayload && allowFallback && !allowVision;
   let messages = buildAiMessages(taskType, safePayload, check.cfg.customPrompt, {
     isDeepSeek: Boolean(personaInfo.modelInfo.isDeepSeek),
@@ -5294,13 +7301,15 @@ async function handleAiChat(msg, sender) {
     allowVision: allowVision
   });
   const callOnce = async function (msgs, params) {
+    const remaining = remainingMs();
+    if (remaining <= 0) return { ok: false, code: 'TIMEOUT', err: '本轮 AI 接口等待超时' };
     return await requestChatCompletions({
       cfg: check.cfg,
       ep: check.ep,
       messages: msgs,
       maxTokens: params.maxTokens,
       temperature: params.temperature,
-      timeoutMs: (typeof params.timeoutMs === 'number' && params.timeoutMs > 0) ? params.timeoutMs : 45000,
+      timeoutMs: Math.min(remaining, params.timeoutMs || 45000),
       configVersion: data.version,
       reqId: reqId,
       tabId: tabId
@@ -5331,17 +7340,15 @@ async function handleAiChat(msg, sender) {
     if (getTabAbortSeq(tabId) !== startTabAbortSeq) return false;
     return data.version === aiReqCfgVersion;
   };
-  const redoAttemptNum = (safePayload && safePayload.redoFeedback && (taskType === 'objective_choice' || taskType === 'banked_cloze'))
+  const redoAttemptNum = (safePayload && safePayload.redoFeedback && (taskType === 'objective_choice' || taskType === 'banked_cloze' || taskType === 'generic_exercise'))
     ? Math.max(1, Number(safePayload.redoFeedback.attempt) || 1)
     : 0;
   const effTemp = redoAttemptNum > 0
     ? Math.min(0.95, Math.max(Number(check.cfg.temperature) || 0, 0.55 + 0.15 * Math.min(2, redoAttemptNum - 1)))
     : check.cfg.temperature;
   const baseParams = { maxTokens: 2400, temperature: effTemp };
-  // 前端总超时随自动重试次数弹性放大：计时从首次请求前开始，重试与纠错共同扣减总预算
-  const t0 = Date.now();
-  const FRONTEND_BUDGET_MS = 48000 + maxTransientRetries * 15000;
-  const minRepairMs = 8000;
+  // 初次调用、重试和降级共用同一个截止时间。
+  const minRetryMs = 8000;
   let retryUsed = 0;
   const checkCancelled = function () {
     if (data.version !== aiReqCfgVersion) return aiConfigChanged();
@@ -5355,9 +7362,8 @@ async function handleAiChat(msg, sender) {
   if (cancelledBeforeStart) return cancelledBeforeStart;
   let res = await callOnce(messages, baseParams);
   while (!res.ok && retryUsed < maxTransientRetries && isTransientAiFailure(res)) {
-    const remainBeforeWait = FRONTEND_BUDGET_MS - (Date.now() - t0);
-    if (remainBeforeWait < minRepairMs + 1200) break;
     const backoffMs = Math.min(4000, 1200 * Math.pow(2, retryUsed));
+    if (remainingMs() < minRetryMs + backoffMs) break;
     const canContinue = await waitRetryBackoff(backoffMs);
     if (!canContinue) {
       res = (data.version !== aiReqCfgVersion)
@@ -5365,18 +7371,15 @@ async function handleAiChat(msg, sender) {
         : { ok: false, code: 'ABORTED', err: '已中止 AI 请求' };
       break;
     }
+    if (remainingMs() < minRetryMs) break;
     retryUsed++;
-    const remainForRetry = FRONTEND_BUDGET_MS - (Date.now() - t0);
-    if (remainForRetry < minRepairMs) break;
-    res = await callOnce(messages, {
-      maxTokens: baseParams.maxTokens,
-      temperature: baseParams.temperature,
-      timeoutMs: Math.min(45000, remainForRetry)
-    });
+    res = await callOnce(messages, baseParams);
   }
-  const redoShotFallbackAllowed = hasRedoShotPayload && (isVisionUnsupportedError(res.status, res.err) || isSingleImagePayloadError(res.status, res.err));
+  const redoShotFallbackAllowed = hasRedoShotPayload && !hasGenericShotPayload && (isVisionUnsupportedError(res.status, res.err) || isSingleImagePayloadError(res.status, res.err));
+  const taskShotFallbackAllowed = hasTaskShotPayload && (isVisionUnsupportedError(res.status, res.err) || isSingleImagePayloadError(res.status, res.err));
   const genericShotFallbackAllowed = hasGenericShotPayload && !isSingleImagePayloadError(res.status, res.err) && isVisionUnsupportedError(res.status, res.err);
-  if (!res.ok && allowFallback && allowVision && (genericShotFallbackAllowed || redoShotFallbackAllowed)) {
+  if (!res.ok && allowFallback && allowVision && remainingMs() >= minRetryMs &&
+      (genericShotFallbackAllowed || taskShotFallbackAllowed || redoShotFallbackAllowed)) {
     const cancelledBeforeVision = checkCancelled();
     if (cancelledBeforeVision) return cancelledBeforeVision;
     // 当前模型不支持多模态 image_url：记住并无缝降级为纯文本重试一次（单张图片错误绝不写入）
@@ -5394,12 +7397,19 @@ async function handleAiChat(msg, sender) {
     res = await callOnce(messages, {
       maxTokens: baseParams.maxTokens,
       temperature: baseParams.temperature,
-      timeoutMs: Math.max(minRepairMs, FRONTEND_BUDGET_MS - (Date.now() - t0))
+      timeoutMs: remainingMs()
     });
   }
   if (!res.ok) {
     if (data.version !== aiReqCfgVersion) return aiConfigChanged();
-    return { ok: false, code: res.code, err: res.err, retryUsed: retryUsed };
+    const failure = { ok: false, code: res.code, err: res.err, retryUsed: retryUsed };
+    if (res.code === 'TIMEOUT') {
+      const elapsed = (Math.max(0, Date.now() - startedAt) / 1000).toFixed(1);
+      failure.attemptTimeoutMs = res.attemptTimeoutMs;
+      failure.err = '接口等待 ' + elapsed + ' 秒后超时'
+        + (res.attemptTimeoutMs ? '（最后一次请求限时 ' + Math.round(res.attemptTimeoutMs / 1000) + ' 秒）' : '');
+    }
+    return failure;
   }
   const cancelledAfterFirst = checkCancelled();
   if (cancelledAfterFirst) return cancelledAfterFirst;
@@ -5426,11 +7436,7 @@ async function handleAiChat(msg, sender) {
       completenessIssues.push(AI_TRUNCATED_ISSUE_TEXT);
     }
     const needsRepair = missingKeys || completenessIssues.length > 0;
-    const remainMs = FRONTEND_BUDGET_MS - (Date.now() - t0);
-    // 硬错误（字段缺失或 JSON 截断）优先修；软问题在剩余预算不足时直接跳过，保留首次可用结果，
-    // 避免强行发起必然超时的重试、把已拿到的好结果整条丢弃。
-    const skipForBudget = !missingKeys && remainMs < minRepairMs;
-    if (allowFallback && needsRepair && !skipForBudget) {
+    if (allowFallback && needsRepair && remainingMs() >= minRetryMs) {
       const cancelledBeforeRepair = checkCancelled();
       if (cancelledBeforeRepair) return cancelledBeforeRepair;
       const problemText = missingKeys
@@ -5450,12 +7456,11 @@ async function handleAiChat(msg, sender) {
             + '不要解释、不要道歉、不要输出 Markdown 代码块，只输出一个合法 JSON 对象。'
         }
       ]);
-      // 纠错重试沿用同一套生成参数，仅适度放宽长度以免修正后的完整答案被截断；
-      // 超时使用扣减首次请求后的剩余预算，且不低于最小可用时长
+      // 纠错使用本轮尚余的请求时间。
       const repairParams = {
         maxTokens: Math.min(4096, Math.round(baseParams.maxTokens * 1.3)),
         temperature: baseParams.temperature,
-        timeoutMs: Math.max(minRepairMs, FRONTEND_BUDGET_MS - (Date.now() - t0))
+        timeoutMs: remainingMs()
       };
       const res2 = await callOnce(repairMsgs, repairParams);
       if (!res2.ok && (res2.code === 'ABORTED' || res2.code === 'CONFIG_CHANGED')) {
@@ -5863,7 +7868,15 @@ chrome.runtime.onMessage.addListener(function (msg, sender, sendResponse) {
       for (let i = 0; i < list.length; i++) {
         if (list[i].t >= since) matched.push(list[i]);
       }
-      sendResponse({ ok: true, receipts: matched });
+      const pending = [];
+      for (const [requestId, start] of submitRequestStarts) {
+        if (start.tabId !== receiptTarget.tabId || start.startedAt < since) continue;
+        if (start.receiptKind !== 'submit' && !(msg.includeSaves && start.receiptKind === 'save')) continue;
+        const item = { startedAt: start.startedAt, urlPathAndQuery: start.urlPathAndQuery };
+        if (msg.includeSaves) item.requestId = requestId;
+        pending.push(item);
+      }
+      sendResponse({ ok: true, receipts: matched, pending: pending });
       return;
     }
 
@@ -5930,8 +7943,11 @@ chrome.runtime.onMessage.addListener(function (msg, sender, sendResponse) {
       const controller = new AbortController();
       activeTtsControllers.set(key, controller);
       try {
-        const b64 = await edgeTTSWithRetry(msg.text, msg.voice, msg.rate, msg.pitch, controller.signal);
-        sendResponse({ ok: true, b64: b64 });
+        const useClone = isVoiceCloneId(msg.voice);
+        const b64 = useClone
+          ? await bailianCloneTTSWithRetry(msg.text, msg.voice, controller.signal)
+          : await edgeTTSWithRetry(msg.text, msg.voice, msg.rate, msg.pitch, controller.signal);
+        sendResponse({ ok: true, b64: b64, provider: useClone ? 'bailian_clone' : 'edge' });
       } catch (e) {
         sendResponse({ ok: false, err: controller.signal.aborted ? '已中止语音合成' : String((e && e.message) || e) });
       } finally {
@@ -5959,8 +7975,11 @@ chrome.runtime.onMessage.addListener(function (msg, sender, sendResponse) {
         const ac = typeof AbortController === 'function' ? new AbortController() : null;
         const timer = ac ? setTimeout(function () { try { ac.abort(); } catch (e) {} }, 15000) : null;
         try {
-          const opts = ac ? Object.assign({ signal: ac.signal }, tries[i]) : tries[i];
-          const r = await fetch(msg.url, opts);
+          const r = await fetch(msg.url, { credentials: tries[i].credentials, redirect: 'manual', signal: ac?.signal });
+          if (isMediaRedirectResponse(r)) {
+            sendResponse({ ok: false, err: 'audio-redirect' });
+            return;
+          }
           if (r.url && !isAllowedAudioUrl(r.url)) {
             sendResponse({ ok: false, err: 'blocked-host' });
             return;
@@ -5982,11 +8001,87 @@ chrome.runtime.onMessage.addListener(function (msg, sender, sendResponse) {
     // 引导状态 / 主题 / 打开设置 / 配置快照：仅允许扩展页面或 Unipus 练习页发送
     if (msg.type === 'GET_ONBOARD_STATE' || msg.type === 'SET_ONBOARD_STATE' ||
         msg.type === 'GET_THEME_PREF' || msg.type === 'SET_THEME_PREF' ||
-        msg.type === 'OPEN_AI_SETTINGS' || msg.type === 'GET_AI_CONFIG') {
+        msg.type === 'OPEN_AI_SETTINGS' || msg.type === 'GET_AI_CONFIG' ||
+        msg.type === 'OPEN_VOICE_CLONE' || msg.type === 'GET_VOICE_CLONE_CONFIG') {
       if (!isTrustedPanelSender(sender)) {
         sendResponse({ ok: false, err: 'forbidden-sender' });
         return;
       }
+    }
+
+    if (msg.type === 'OPEN_VOICE_CLONE') {
+      const res = await openVoiceClonePage();
+      sendResponse(res);
+      return;
+    }
+
+    if (msg.type === 'GET_VOICE_CLONE_FREE_QUOTA') {
+      const pageUrl = 'chrome-extension://' + chrome.runtime.id + '/ai-settings.html';
+      if (!isExtensionSender(sender) || String(sender.url || '').split(/[?#]/, 1)[0] !== pageUrl) {
+        sendResponse({ ok: false, code: 'FORBIDDEN' });
+        return;
+      }
+      sendResponse(await getVoiceCloneFreeQuota(msg));
+      return;
+    }
+
+    if (msg.type === 'GET_VOICE_CLONE_CONFIG') {
+      const result = await readVoiceCloneConfig();
+      if (!result.ok) {
+        sendResponse({ ok: false, code: 'CONFIG_READ_FAILED', err: '无法读取声音克隆配置，请重试' });
+        return;
+      }
+      sendResponse(await buildPublicVoiceCloneConfig(result.cfg, isExtensionSender(sender)));
+      return;
+    }
+
+    // 课程页仅允许「停用克隆音色、切回免费 Edge」，绝不允许单方面开启或切换付费克隆音色
+    if (msg.type === 'CLEAR_VOICE_CLONE_ACTIVE') {
+      if (!resolveCdpSenderTabId(sender).ok) {
+        sendResponse({ ok: false, err: 'forbidden-sender' });
+        return;
+      }
+      const saved = await saveVoiceCloneConfig({ activeVoiceId: '' }, false);
+      if (saved && saved.ok === false) {
+        sendResponse(saved);
+        return;
+      }
+      broadcastVoiceCloneConfigChanged();
+      sendResponse(await buildPublicVoiceCloneConfig(saved, false));
+      return;
+    }
+
+    if (msg.type === 'SET_VOICE_CLONE_CONFIG') {
+      if (!isExtensionSender(sender)) {
+        sendResponse({ ok: false, err: 'forbidden-sender' });
+        return;
+      }
+      const rawPatch = (msg.config && typeof msg.config === 'object') ? msg.config : msg;
+      const shouldClear = !!(msg.clear || msg.clearAll || rawPatch.clear || rawPatch.clearAll);
+      const saved = await saveVoiceCloneConfig(rawPatch, shouldClear);
+      if (saved && saved.ok === false) {
+        sendResponse(saved);
+        return;
+      }
+      const removedVoice = !shouldClear && typeof rawPatch.deleteVoiceId === 'string' && isVoiceCloneId(rawPatch.deleteVoiceId)
+        ? { id: rawPatch.deleteVoiceId.trim(), regionId: saved.regionId, workspaceId: saved.workspaceId }
+        : null;
+      const clearedTarget = rawPatch.clearKey === true && !shouldClear
+        ? { regionId: saved.regionId, workspaceId: saved.workspaceId }
+        : null;
+      broadcastVoiceCloneConfigChanged({ removedVoice: removedVoice, clearedTarget: clearedTarget });
+      sendResponse(await buildPublicVoiceCloneConfig(saved, true));
+      return;
+    }
+
+    if (msg.type === 'VOICE_CLONE_API') {
+      if (!isExtensionSender(sender)) {
+        sendResponse({ ok: false, err: 'forbidden-sender' });
+        return;
+      }
+      const res = await handleVoiceCloneApi(msg);
+      sendResponse(res);
+      return;
     }
 
     if (msg.type === 'GET_ONBOARD_STATE') {
@@ -6093,6 +8188,27 @@ chrome.runtime.onMessage.addListener(function (msg, sender, sendResponse) {
         return;
       }
       const res = await handleAiTest(msg, sender);
+      sendResponse(res);
+      return;
+    }
+
+    if (msg.type === 'AI_STT_TEST') {
+      if (!isExtensionSender(sender)) {
+        sendResponse({ ok: false, err: 'forbidden-sender' });
+        return;
+      }
+      const res = await handleAiSttTest(msg, sender);
+      sendResponse(res);
+      return;
+    }
+
+    if (msg.type === 'TRANSCRIBE_AUDIO') {
+      const sttTarget = resolveCdpSenderTabId(sender);
+      if (!sttTarget.ok) {
+        sendResponse({ ok: false, err: sttTarget.err });
+        return;
+      }
+      const res = await handleTranscribeAudio(msg, sender, sttTarget.tabId);
       sendResponse(res);
       return;
     }

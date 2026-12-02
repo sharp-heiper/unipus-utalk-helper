@@ -1,9 +1,10 @@
 {
   "manifest_version": 3,
   "name": "Unipus 练一练一键提交",
-  "version": "3.5.12",
+  "version": "3.6.0",
   "description": "外研社 Unipus utalk2 练一练助手：基础模式智能自动切换抓原音/免录音评测，一键切 AI 模式支持全题型自适应进阶引擎（可见文本树、无障碍树、视觉看图自动降级、可信原子操作与提交回执校验）、AI 自由问答与课程进度实时扫描",
   "permissions": ["debugger", "tabs", "webRequest"],
+  "optional_permissions": ["nativeMessaging"],
   "host_permissions": [
     "https://*.unipus.cn/*",
     "https://speech.platform.bing.com/*",
@@ -33,9 +34,13 @@
   ],
   "web_accessible_resources": [
     {
-      "resources": ["assets/violet-spritesheet.png", "ai-settings.html"],
+      "resources": ["assets/violet-spritesheet.png"],
       "matches": ["https://ucontent.unipus.cn/*"],
       "use_dynamic_url": true
+    },
+    {
+      "resources": ["ai-settings.html"],
+      "matches": ["https://ucontent.unipus.cn/*"]
     }
   ]
 }

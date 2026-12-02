@@ -4,7 +4,7 @@ const fs = require('fs');
 const path = require('path');
 const zlib = require('zlib');
 
-// 严格白名单：仅打包扩展运行必需文件，绝不包含源码仓库开发/文档/测试/隐藏文件
+// 白名单包含扩展运行文件及可选的 Windows 额度助手安装文件。
 const WHITELIST_FILES = [
   'manifest.json',
   'background.js',
@@ -12,9 +12,13 @@ const WHITELIST_FILES = [
   'violet-pet.js',
   'ai-settings.html',
   'ai-settings.js',
+  'voice-clone.js',
   'onboarding.html',
   'onboarding.js',
-  'assets/violet-spritesheet.png'
+  'assets/violet-spritesheet.png',
+  'quota-helper/BailianQuotaHost.cs',
+  'quota-helper/Register-QuotaHelper.ps1',
+  'quota-helper/README.md'
 ];
 
 const CRC32_TABLE = new Uint32Array(256);
