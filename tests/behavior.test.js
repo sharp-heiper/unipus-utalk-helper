@@ -682,6 +682,7 @@ function createMemoryCaches(opts) {
   const o = opts || {};
   const buckets = new Map();
   return {
+    async delete(name) { return buckets.delete(name); },
     async open(name) {
       if (!buckets.has(name)) buckets.set(name, new Map());
       const store = buckets.get(name);
@@ -699,6 +700,35 @@ function createMemoryCaches(opts) {
           return store.delete(url);
         }
       };
+    }
+  };
+}
+
+function createMemoryConfigStorage(opts = {}) {
+  const records = structuredClone(opts.records || {});
+  let accessLevel = '';
+  return {
+    async setAccessLevel({ accessLevel: level }) {
+      if (opts.onAccess) await opts.onAccess(level);
+      accessLevel = level;
+    },
+    async get(keys) {
+      assert.strictEqual(accessLevel, 'TRUSTED_CONTEXTS', '读取配置前须限制内容脚本访问');
+      const snapshot = {};
+      for (const key of [].concat(keys)) {
+        if (Object.hasOwn(records, key)) snapshot[key] = structuredClone(records[key]);
+      }
+      if (opts.onGet) await opts.onGet(keys, snapshot);
+      return snapshot;
+    },
+    async set(patch) {
+      assert.strictEqual(accessLevel, 'TRUSTED_CONTEXTS', '写入密钥前须限制内容脚本访问');
+      if (opts.onSet) await opts.onSet(patch);
+      Object.assign(records, structuredClone(patch));
+    },
+    async remove(keys) {
+      assert.strictEqual(accessLevel, 'TRUSTED_CONTEXTS');
+      for (const key of [].concat(keys)) delete records[key];
     }
   };
 }
@@ -753,6 +783,7 @@ function loadBackgroundSandbox(opts) {
   const src = readSource('background.js');
   const listeners = {
     onMessage: null,
+    onInstalled: null,
     onBeforeRequest: null,
     onCompleted: null,
     onErrorOccurred: null,
@@ -761,7 +792,6 @@ function loadBackgroundSandbox(opts) {
   };
   const debuggerCalls = [];
   const debuggerLifecycleCalls = [];
-  const storageData = Object.assign({}, o.storageData || {});
   const grantedOrigins = new Set(o.grantedOrigins || ['https://api.openai.com/*']);
 
   const chromeMock = {
@@ -770,7 +800,8 @@ function loadBackgroundSandbox(opts) {
       lastError: null,
       getManifest: () => ({ version: '3.6.0' }),
       getURL: (p) => 'chrome-extension://ext-test-id/' + String(p || ''),
-      onMessage: { addListener: (fn) => { listeners.onMessage = fn; } }
+      onMessage: { addListener: (fn) => { listeners.onMessage = fn; } },
+      onInstalled: { addListener: (fn) => { listeners.onInstalled = fn; } }
     },
     action: { onClicked: { addListener: () => {} } },
     tabs: {
@@ -811,20 +842,7 @@ function loadBackgroundSandbox(opts) {
       }
     },
     storage: {
-      local: {
-        get: (keys, cb) => {
-          const res = typeof keys === 'string'
-            ? { [keys]: storageData[keys] }
-            : Object.assign({}, storageData);
-          if (cb) cb(res);
-          return Promise.resolve(res);
-        },
-        set: (patch, cb) => {
-          Object.assign(storageData, patch);
-          if (cb) cb();
-          return Promise.resolve();
-        }
-      }
+      local: o.configStorage || createMemoryConfigStorage()
     }
   };
 
@@ -3622,16 +3640,18 @@ test('28.repair_merge_by_question_and_option_conflict: 按题号合并保住第2
 
 // 29. v3.5.2 配置单记录原子持久化与设置页掩码安全加载
 test('29.config_single_record_and_settings_mask: 单记录清空失败不假清空、重启后旧表单仍被拒、加载前锁定保存且默认仅回显掩码', async () => {
-  // 1) 清空 cache.put 失败时返回 CACHE_CLEAR_FAILED
-  const bgFailClear = loadBackgroundSandbox({ caches: createMemoryCaches({ failPut: true }) });
+  // 1) 本地存储写入失败时保留已有清空错误码。
+  const bgFailClear = loadBackgroundSandbox({
+    configStorage: createMemoryConfigStorage({ onSet() { throw new Error('mock-set-failed'); } })
+  });
   const failClearRes = await bgFailClear.exportsObj.saveAiConfig({}, true);
   assert.strictEqual(failClearRes.ok, false);
   assert.strictEqual(failClearRes.code, 'CACHE_CLEAR_FAILED', '单记录清空写失败必须返回 CACHE_CLEAR_FAILED');
 
   // 2) 单记录持久化：保存 rev=1 -> 更新 rev=2 -> 模拟重启 -> 旧页 rev=1 保存/清空/复用密钥测连全被拒
-  const sharedCaches = createMemoryCaches();
+  const configStorage = createMemoryConfigStorage();
   const extSender = { id: 'ext-test-id', url: 'chrome-extension://ext-test-id/ai-settings.html' };
-  const bg1 = loadBackgroundSandbox({ caches: sharedCaches });
+  const bg1 = loadBackgroundSandbox({ configStorage });
   const sendBg1 = (msg) => new Promise((r) => bg1.listeners.onMessage(msg, extSender, r));
 
   const s1 = await sendBg1({
@@ -3647,7 +3667,7 @@ test('29.config_single_record_and_settings_mask: 单记录清空失败不假清�
   assert.strictEqual(s2.revision, 2);
 
   // 模拟后台重启
-  const bg2 = loadBackgroundSandbox({ caches: sharedCaches });
+  const bg2 = loadBackgroundSandbox({ configStorage });
   const sendBg2 = (msg) => new Promise((r) => bg2.listeners.onMessage(msg, extSender, r));
   const afterRestart = await bg2.exportsObj.loadAiConfig();
   assert.strictEqual(afterRestart.revision, 2);
@@ -4196,11 +4216,13 @@ const delay = (ms) => new Promise((r) => setTimeout(r, ms));
 
 test('36.bg_security_cache_and_pack: AI_TEST发送方门禁、视觉不支持跨休眠持久化、引导锁链与白名单打包校验', async () => {
   const sharedCaches = createMemoryCaches();
+  const configStorage = createMemoryConfigStorage();
   let fetchCalls = 0;
 
   // 1) AI_TEST 必须拦截非扩展页发送方，并兼容静态与动态扩展页 origin
   const bg1 = loadBackgroundSandbox({
     caches: sharedCaches,
+    configStorage,
     grantedOrigins: ['https://api.openai.com/*'],
     fetch: async (_url, init) => {
       fetchCalls++;
@@ -4280,6 +4302,7 @@ test('36.bg_security_cache_and_pack: AI_TEST发送方门禁、视觉不支持跨
   let coldFetchCalls = 0;
   const bg2 = loadBackgroundSandbox({
     caches: sharedCaches,
+    configStorage,
     grantedOrigins: ['https://api.openai.com/*'],
     fetch: async (_url, init) => {
       coldFetchCalls++;
@@ -10413,7 +10436,12 @@ test('61.p0_submit_receipt_single_click_chat_clear_sync_disk_guard_and_auto_empt
       if (failDiskMatch5) throw new Error('transient-cache-read-error');
     }
   });
-  const bg5Init = loadBackgroundSandbox({ caches: sharedCaches5 });
+  const configStorage5 = createMemoryConfigStorage({
+    onGet() {
+      if (failDiskMatch5) throw new Error('transient-storage-read-error');
+    }
+  });
+  const bg5Init = loadBackgroundSandbox({ caches: sharedCaches5, configStorage: configStorage5 });
   await bg5Init.exportsObj.saveArchiveBucket('chat', [
     { id: 'keep-1', ts: Date.now() - 2000, role: 'user', content: 'keep-msg-1', accountSig: 'uid:stu_61_5', serviceSig: SVC1 },
     { id: 'keep-2', ts: Date.now() - 1000, role: 'assistant', content: 'keep-msg-2', accountSig: 'uid:stu_61_5', serviceSig: SVC1 }
@@ -10426,7 +10454,7 @@ test('61.p0_submit_receipt_single_click_chat_clear_sync_disk_guard_and_auto_empt
   });
 
   failDiskMatch5 = true;
-  const bg5Cold = loadBackgroundSandbox({ caches: sharedCaches5 });
+  const bg5Cold = loadBackgroundSandbox({ caches: sharedCaches5, configStorage: configStorage5 });
   const saveArchFail = await new Promise((resolve) => {
     bg5Cold.listeners.onMessage({
       type: 'SAVE_ARCHIVE_DATA',
@@ -10447,7 +10475,7 @@ test('61.p0_submit_receipt_single_click_chat_clear_sync_disk_guard_and_auto_empt
   assert.strictEqual(personaFail.code, 'CONFIG_READ_FAILED', '冷启动读盘失败时切换人设必须返回 CONFIG_READ_FAILED');
 
   failDiskMatch5 = false;
-  const bg5Rec = loadBackgroundSandbox({ caches: sharedCaches5 });
+  const bg5Rec = loadBackgroundSandbox({ caches: sharedCaches5, configStorage: configStorage5 });
   const recChats5 = await bg5Rec.exportsObj.loadArchiveBucket('chat');
   assert.strictEqual(recChats5.length, 2, '读盘恢复后磁盘原有 2 条归档必须完好无损');
   assert.deepStrictEqual(plain(recChats5.map((m) => m.id)), ['keep-1', 'keep-2']);
@@ -14612,10 +14640,10 @@ test('81.lowscore_gate_fractional_cache_section_avg_and_delayed_same_score', asy
 });
 
 test('82.v360_utalk_stt_vision_multichoice_cloze_and_speaking_retell: 清单隔离、STT语音转写、视觉识图、原生多选、选词防重与口语低分重写全链路', async () => {
-  // Part A：manifest.json 权限零新增与 web_accessible_resources 拆分校验
+  // Part A：manifest.json 权限白名单与 web_accessible_resources 拆分校验
   const manifest82 = JSON.parse(readSource('manifest.json'));
   assert.strictEqual(manifest82.version, '3.6.0');
-  assert.deepStrictEqual(manifest82.permissions, ['debugger', 'tabs', 'webRequest']);
+  assert.deepStrictEqual(manifest82.permissions, ['debugger', 'tabs', 'webRequest', 'storage']);
   assert.deepStrictEqual(manifest82.host_permissions, [
     'https://*.unipus.cn/*',
     'https://speech.platform.bing.com/*',
@@ -16519,41 +16547,31 @@ test('94.voice_clone_security_and_races: 课程页防付费触发、清密防回
   assert.strictEqual(afterClearRefresh.hasKey, false, '清除密钥后点击刷新音色绝不得把旧密钥写回后台');
 
   // --- 场景 3：[P2] 后台冷启动读取竞态：磁盘已清空后，迟到的冷读绝不把旧密钥写回内存 ---
-  const backingCaches = createMemoryCaches();
-  const seedCache = await backingCaches.open('unipus-helper-state-v1');
-  await seedCache.put('https://unipus-helper.local/voice-clone-config', new MockResponse(JSON.stringify({
-    regionId: 'cn-beijing',
-    workspaceId: 'ws-old',
-    apiKey: 'sk-cold-stale-8888',
-    voices: [{ id: voice1, status: 'OK' }],
-    activeVoiceId: voice1,
-    updatedAt: 100
-  })));
-  let holdFirstMatch = true;
+  let holdFirstRead = true;
   let releaseStaleRead = null;
-  const racyCaches = {
-    open: async (name) => {
-      const real = await backingCaches.open(name);
-      return {
-        put: (k, v) => real.put(k, v),
-        delete: (k) => real.delete(k),
-        match: async (k) => {
-          if (k === 'https://unipus-helper.local/voice-clone-config' && holdFirstMatch) {
-            holdFirstMatch = false;
-            const staleResp = await real.match(k);
-            await new Promise((r) => { releaseStaleRead = r; });
-            return staleResp;
-          }
-          return real.match(k);
-        }
-      };
+  const racyConfigStorage = createMemoryConfigStorage({
+    records: {
+      'voice-clone-config': {
+        regionId: 'cn-beijing',
+        workspaceId: 'ws-old',
+        apiKey: 'sk-cold-stale-8888',
+        voices: [{ id: voice1, status: 'OK' }],
+        activeVoiceId: voice1,
+        updatedAt: 100
+      }
+    },
+    async onGet(keys) {
+      if ([].concat(keys).includes('voice-clone-config') && holdFirstRead) {
+        holdFirstRead = false;
+        await new Promise((r) => { releaseStaleRead = r; });
+      }
     }
-  };
-  const bgRace = loadBackgroundSandbox({ caches: racyCaches, grantedOrigins: [originOld + '/*'] });
+  });
+  const bgRace = loadBackgroundSandbox({ configStorage: racyConfigStorage, grantedOrigins: [originOld + '/*'] });
   const dispatchRace = (msg, sender) => new Promise((resolve) => bgRace.listeners.onMessage(msg, sender, resolve));
   const coldReadPromise = dispatchRace({ type: 'GET_VOICE_CLONE_CONFIG' }, extSender);
   await delay(10);
-  assert.ok(typeof releaseStaleRead === 'function', '冷读应挂起在 cache.match');
+  assert.ok(typeof releaseStaleRead === 'function', '冷读应挂起在本地存储读取');
   const clearDuringCold = await dispatchRace({ type: 'SET_VOICE_CLONE_CONFIG', config: { clearKey: true } }, extSender);
   assert.strictEqual(clearDuringCold.hasKey, false);
   releaseStaleRead();
@@ -17043,9 +17061,9 @@ test('95.voice_clone_audit_fixes: 声音克隆密钥撤销、临时连接、跨�
   // 使用后台实际发出的通知，覆盖设置页之间的异步交错。
   let releasePreview;
   let providerVoices = [];
-  const sharedCache = createMemoryCaches();
+  const sharedConfigStorage = createMemoryConfigStorage();
   const bgRecheck = loadBackgroundSandbox({
-    caches: sharedCache,
+    configStorage: sharedConfigStorage,
     grantedOrigins: [originA + '/*'],
     fetch: async (_url, opts) => {
       const input = JSON.parse(opts.body).input;
@@ -17243,7 +17261,7 @@ test('95.voice_clone_audit_fixes: 声音克隆密钥撤销、临时连接、跨�
   await delay(0);
   assert.strictEqual(voiceOptions(fullTab).length, 51, '后台自己的广播也不得截断当前列表');
   assert.match(fullTab.node('sync-status').textContent, /51.*50/);
-  const restarted = loadBackgroundSandbox({ caches: sharedCache, grantedOrigins: [originA + '/*'] });
+  const restarted = loadBackgroundSandbox({ configStorage: sharedConfigStorage, grantedOrigins: [originA + '/*'] });
   const reopenedTab = mountTab((msg, sender) => new Promise(resolve => restarted.listeners.onMessage(msg, sender, resolve)));
   await delay(0);
   assert.strictEqual(voiceOptions(reopenedTab).length, 50);
@@ -20079,6 +20097,187 @@ test('104b.embedded_quota_visibility: 隐藏、收起及恢复侧栏同步额度
     await verifyVoiceCloneQuotaSettings(coursePage);
   } finally {
     coursePage.cleanup();
+  }
+});
+
+test('118.config_storage_migration: 升级自动迁移两份配置并在清空缓存后跨重启保留', async () => {
+  const cacheName = 'unipus-helper-state-v1';
+  const aiKey = 'ai-config';
+  const voiceKey = 'voice-clone-config';
+  const cacheUrl = key => 'https://unipus-helper.local/' + key;
+  const caches = createMemoryCaches();
+  const cache = await caches.open(cacheName);
+  const voiceId = 'cosyvoice-v3-flash-readaloud-migrated';
+  const aiConfig = {
+    baseUrl: 'https://api.openai.com/v1', model: 'gpt-4o-mini', apiKey: 'sk-test-migrated-ai',
+    temperature: 0.7, customPrompt: 'Keep this prompt.', personaMode: 'off', revision: 7,
+    sttEnabled: true, sttMode: 'custom', sttBaseUrl: 'https://api.groq.com/openai/v1',
+    sttApiKey: 'sk-test-migrated-stt', sttModel: 'whisper-large-v3'
+  };
+  const voiceConfig = {
+    regionId: 'cn-beijing', workspaceId: 'ws-migrated', apiKey: 'sk-test-migrated-voice',
+    voices: [{ id: voiceId, status: 'OK', name: '迁移前的音色名', verified: true }],
+    activeVoiceId: voiceId, totalVoiceCount: 51, revision: 9, updatedAt: 1000
+  };
+  await cache.put(cacheUrl(aiKey), new MockResponse(aiConfig));
+  await cache.put(cacheUrl(voiceKey), new MockResponse(voiceConfig));
+  await cache.put(cacheUrl('onboard-state'), new MockResponse({ ack: true, guide: true }));
+
+  const writes = [];
+  const configStorage = createMemoryConfigStorage({ onSet: patch => writes.push(patch) });
+  const extSender = { id: 'ext-test-id', url: 'chrome-extension://ext-test-id/ai-settings.html' };
+  const courseUrl = 'https://ucontent.unipus.cn/_utalk2_default/pc.html';
+  const courseSender = { id: 'ext-test-id', tab: { id: 1, url: courseUrl }, url: courseUrl, frameId: 0 };
+  const send = (bg, msg, sender = extSender) => new Promise(resolve => bg.listeners.onMessage(msg, sender, resolve));
+  const upgraded = loadBackgroundSandbox({ caches, configStorage });
+  await Promise.all([
+    upgraded.listeners.onInstalled({ reason: 'update' }),
+    send(upgraded, { type: 'GET_AI_CONFIG' }),
+    send(upgraded, { type: 'GET_VOICE_CLONE_CONFIG' })
+  ]);
+  assert.strictEqual(writes.length, 2, '更新和设置页并发读取时每份配置只迁移一次');
+  assert.strictEqual(await cache.match(cacheUrl(aiKey)), undefined);
+  assert.strictEqual(await cache.match(cacheUrl(voiceKey)), undefined);
+  assert.ok(await cache.match(cacheUrl('onboard-state')), '迁移只删除两条旧配置，不清其它缓存记录');
+  assert.strictEqual(await caches.delete(cacheName), true, '模拟整份扩展缓存被清空');
+
+  const restarted = loadBackgroundSandbox({ caches, configStorage });
+  const savedAi = await send(restarted, { type: 'GET_AI_CONFIG' });
+  const savedVoice = await send(restarted, { type: 'GET_VOICE_CLONE_CONFIG' });
+  assert.strictEqual(savedAi.configured, true);
+  assert.strictEqual(savedAi.revision, 7);
+  assert.strictEqual(savedAi.model, aiConfig.model);
+  assert.strictEqual(savedAi.customPrompt, aiConfig.customPrompt);
+  assert.strictEqual(savedAi.sttConfigured, true);
+  assert.deepStrictEqual(plain((await configStorage.get(aiKey))[aiKey]), aiConfig);
+  assert.strictEqual(savedVoice.configured, true);
+  assert.strictEqual(savedVoice.revision, 9);
+  assert.strictEqual(savedVoice.workspaceId, voiceConfig.workspaceId);
+  assert.strictEqual(savedVoice.activeVoiceId, voiceId);
+  assert.strictEqual(savedVoice.voices[0].name, voiceConfig.voices[0].name);
+  assert.strictEqual(savedVoice.readyVoices[0].verified, true);
+  assert.strictEqual(savedVoice.totalVoiceCount, 51);
+  assert.strictEqual((await configStorage.get(voiceKey))[voiceKey].apiKey, voiceConfig.apiKey);
+  for (const type of ['GET_AI_CONFIG', 'GET_VOICE_CLONE_CONFIG']) {
+    const reply = await send(restarted, { type, includeSecret: true }, courseSender);
+    assert.strictEqual(reply.ok, true);
+    assert.doesNotMatch(JSON.stringify(reply), /sk-test-migrated/);
+  }
+
+  const cleared = await send(restarted, { type: 'SET_AI_CONFIG', clear: true, expectedRevision: 7 });
+  assert.strictEqual(cleared.revision, 8);
+  const staleCache = await caches.open(cacheName);
+  await staleCache.put(cacheUrl(aiKey), new MockResponse(aiConfig));
+  const afterClear = await send(loadBackgroundSandbox({ caches, configStorage }), { type: 'GET_AI_CONFIG' });
+  assert.strictEqual(afterClear.hasKey, false, '已清空的本地记录优先于任何旧缓存');
+  assert.strictEqual(afterClear.revision, 8);
+});
+
+test('118b.config_storage_migration_failures: 存储受限或迁移中断时保护旧记录并恢复清理', async () => {
+  let rejectAccess = true;
+  let rejectWrite = true;
+  let rejectDelete = true;
+  const key = 'voice-clone-config';
+  const legacyUrl = 'https://unipus-helper.local/' + key;
+  const config = { regionId: 'cn-beijing', workspaceId: 'ws-keep', apiKey: 'sk-test-keep', revision: 3 };
+  const backing = createMemoryCaches();
+  const cache = await backing.open('unipus-helper-state-v1');
+  await cache.put(legacyUrl, new MockResponse(config));
+  const caches = {
+    async open(name) {
+      const original = await backing.open(name);
+      return {
+        ...original,
+        async delete(url) {
+          if (rejectDelete) throw new Error('old cache temporarily unavailable');
+          return original.delete(url);
+        }
+      };
+    }
+  };
+  const configStorage = createMemoryConfigStorage({
+    onAccess() { if (rejectAccess) throw new Error('access level failed'); },
+    onSet() { if (rejectWrite) throw new Error('local storage failed'); }
+  });
+  const extSender = { id: 'ext-test-id', url: 'chrome-extension://ext-test-id/ai-settings.html' };
+  const bg = loadBackgroundSandbox({ caches, configStorage });
+  const send = (sandbox, msg) => new Promise(resolve => sandbox.listeners.onMessage(msg, extSender, resolve));
+  const getVoice = { type: 'GET_VOICE_CLONE_CONFIG' };
+  assert.strictEqual((await send(bg, getVoice)).code, 'CONFIG_READ_FAILED');
+  assert.ok(await cache.match(legacyUrl), '无法限制访问时保留原配置');
+  rejectAccess = false;
+  assert.strictEqual((await send(bg, getVoice)).code, 'CONFIG_READ_FAILED');
+  assert.strictEqual((await configStorage.get(key))[key], undefined);
+  assert.ok(await cache.match(legacyUrl), '迁移写入失败时原记录不动');
+
+  rejectWrite = false;
+  assert.strictEqual((await send(bg, getVoice)).hasKey, true);
+  assert.ok(await cache.match(legacyUrl), '仅清理旧副本失败时新存储可读');
+  const restarted = loadBackgroundSandbox({ caches, configStorage });
+  const clearVoice = { type: 'SET_VOICE_CLONE_CONFIG', config: { clearKey: true, expectedRevision: 3 } };
+  assert.strictEqual((await send(restarted, clearVoice)).ok, false, '旧密钥未清理前不误报清空成功');
+  assert.strictEqual((await send(restarted, getVoice)).hasKey, true);
+  rejectDelete = false;
+
+  await cache.put(legacyUrl, new MockResponse({ ...config, revision: 4 }));
+  const mismatched = loadBackgroundSandbox({ caches, configStorage });
+  assert.strictEqual((await send(mismatched, getVoice)).revision, 3);
+  assert.strictEqual((await (await cache.match(legacyUrl)).json()).revision, 4, '核对不一致时不删除旧记录');
+
+  await cache.put(legacyUrl, new MockResponse(config));
+  const recovered = loadBackgroundSandbox({ caches, configStorage });
+  assert.strictEqual((await send(recovered, getVoice)).hasKey, true);
+  assert.strictEqual(await cache.match(legacyUrl), undefined, '冷启动读取即可补清旧副本');
+  const pendingKey = key + '-legacy-cleanup-pending';
+  assert.strictEqual((await configStorage.get(pendingKey))[pendingKey], undefined);
+  assert.strictEqual((await send(recovered, clearVoice)).hasKey, false);
+  assert.strictEqual((await send(loadBackgroundSandbox({ caches, configStorage }), getVoice)).hasKey, false);
+
+  const legacyCaches = createMemoryCaches();
+  const unrestrictedStorage = {
+    async get() { assert.fail('旧浏览器不得读取不支持隔离的存储'); },
+    async set() { assert.fail('旧浏览器不得写入不支持隔离的存储'); }
+  };
+  const legacyOptions = { caches: legacyCaches, configStorage: unrestrictedStorage };
+  const legacyBrowser = loadBackgroundSandbox(legacyOptions);
+  assert.strictEqual((await send(legacyBrowser, { type: 'SET_VOICE_CLONE_CONFIG', config })).hasKey, true);
+  assert.strictEqual((await send(loadBackgroundSandbox(legacyOptions), getVoice)).hasKey, true);
+});
+
+test('118c.config_indirect_key_clear: 换域名移除密钥须强制读回，关闭转写仍保留同域密钥', async () => {
+  const key = 'ai-config';
+  const initial = {
+    baseUrl: 'https://api.openai.com/v1', model: 'gpt-4o-mini', apiKey: 'sk-test-main',
+    sttEnabled: true, sttMode: 'custom', sttBaseUrl: 'https://api.groq.com/openai/v1',
+    sttApiKey: 'sk-test-stt', sttModel: 'whisper-large-v3', revision: 5
+  };
+  const cases = [
+    { patch: { baseUrl: 'https://api.deepseek.com/v1' }, clearedKey: 'apiKey' },
+    { patch: { sttBaseUrl: 'https://api.openai.com/v1' }, clearedKey: 'sttApiKey' },
+    { patch: { sttEnabled: false }, clearedKey: null }
+  ];
+  for (const { patch, clearedKey } of cases) {
+    let failingReads = 0;
+    const configStorage = createMemoryConfigStorage({
+      records: { [key]: initial },
+      onSet() { failingReads = 2; },
+      onGet(readKey) {
+        if (readKey === key && failingReads > 0) {
+          failingReads--;
+          throw new Error('mock transient read-back failure');
+        }
+      }
+    });
+    const bg = loadBackgroundSandbox({ configStorage });
+    const result = await bg.exportsObj.saveAiConfig(patch, false);
+    const saved = (await configStorage.get(key))[key];
+    if (clearedKey) {
+      assert.strictEqual(result.code, 'CACHE_WRITE_FAILED', '移除旧密钥后未能读回确认时返回失败');
+      assert.strictEqual(saved[clearedKey], '', '写入已提交，但读回失败时不误报清密成功');
+    } else {
+      assert.strictEqual(result.sttEnabled, false, '普通保存保留写入成功的判定');
+      assert.strictEqual(saved.sttApiKey, initial.sttApiKey, '同域关闭转写仍可复用密钥');
+    }
   }
 });
 

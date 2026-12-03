@@ -1480,7 +1480,7 @@
         <div class="field">
           <label class="field-label" for="input-api-key">
             <span><span class="step-badge">2</span><span>填写自备 API Key</span></span>
-            <span class="field-hint" id="key-hint">仅存本机扩展隔离缓存，本地 Ollama 可留空</span>
+            <span class="field-hint" id="key-hint">仅存本机扩展隔离存储，本地 Ollama 可留空</span>
           </label>
           <div class="input-wrap">
             <input type="password" class="input" id="input-api-key" autocomplete="off" spellcheck="false" placeholder="粘贴你的自备 API Key（如 sk-...）">
@@ -1584,7 +1584,7 @@
             <div class="field">
               <label class="field-label" for="input-stt-api-key">
                 <span>转写自备 API Key</span>
-                <span class="field-hint" id="stt-key-hint">仅存本机扩展隔离缓存，本地 Whisper 可留空</span>
+                <span class="field-hint" id="stt-key-hint">仅存本机扩展隔离存储，本地 Whisper 可留空</span>
               </label>
               <div class="input-wrap">
                 <input type="password" class="input" id="input-stt-api-key" autocomplete="off" spellcheck="false" placeholder="粘贴转写自备 API Key（如 sk-...）">
@@ -1637,7 +1637,7 @@
             <div class="field">
               <label class="field-label" for="clone-key">
                 <span>百炼 API Key</span>
-                <span class="field-hint">仅存本机扩展隔离缓存，不暴露给网页</span>
+                <span class="field-hint">仅存本机扩展隔离存储，不暴露给网页</span>
               </label>
               <div class="input-wrap">
                 <input class="input" id="clone-key" type="password" spellcheck="false" autocomplete="off" aria-describedby="clone-key-note" placeholder="粘贴该地域的百炼 API Key（如 sk-...）">
@@ -1764,7 +1764,7 @@
           <span>隐私与安全说明</span>
         </h2>
         <ul class="privacy-list">
-          <li><strong>本地扩展隔离存储与掩码回显</strong>：您的主 AI 与听力转写（STT）自备 API Key 均仅以单条带版本原子记录保存在本机扩展隔离缓存（Cache API）中，<strong>绝不写入</strong> Unipus 网页的 <code>localStorage</code>，网页脚本与内容脚本均无法读取明文密钥；重新打开本设置页时默认仅回显密钥掩码占位（不回填明文），仅在更换密钥时才需重新输入。</li>
+          <li><strong>本地扩展隔离存储与掩码回显</strong>：主 AI、听力转写（STT）和声音克隆的 API Key 保存在本机扩展隔离存储中，仅扩展后台和扩展页面可以读取。升级后会自动迁移原缓存中的配置。重新打开设置页时，密钥输入框只显示掩码，仅在更换密钥时才需重新输入。</li>
           <li><strong>直连自填接口、无第三方中转</strong>：所有 AI 请求仅由扩展后台服务直接发往您填写的接口地址，不经过任何第三方服务器中转。</li>
           <li><strong>最小权限按需授权、防竞态与单记录乐观锁保护</strong>：扩展仅在您点击「授权域名并保存」或「测试连接」时请求当前填写的单个目标域名；配置读完版本前锁定保存与清空，执行测试、保存或清空期间同样锁定表单并按点击瞬间快照发送；保存、清空与复用已保存密钥测连均校验配置版本乐观锁（<code>expectedRevision</code>），防止旧设置页误覆盖或误清空新配置（清空写入未读回核验通过时绝不误报成功）；可随时点击右侧红色按钮一键清空配置并撤销全部已授权的自定义 AI 域名（原有 Unipus 等 3 个核心域名不受影响）。</li>
           <li><strong>本地与服务端缓存（Prompt Cache）说明</strong>：扩展本地优先通过 7 天 / 160 条持久缓存拦截同题复访（不发请求）；发往服务端的单轮新题 System Prompt 约 120–832 tokens，而 OpenAI / Gemini / 通义千问 / Claude / 智谱 / 豆包等自动前缀缓存门槛多为 1024–4096 tokens（Claude 还需显式 <code>cache_control</code>），因此短题单轮看到「服务端缓存命中 0%」属厂商门槛机制；DeepSeek（64 token 门槛）如经中转站轮询上游也可能为 0%。扩展已兼容提取多厂商 <code>usage</code> 缓存字段。</li>

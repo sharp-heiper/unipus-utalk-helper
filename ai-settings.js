@@ -997,7 +997,7 @@
         } else if (hasKeyWithoutSecret && inputApiKey && !inputApiKey.value) {
           keyHint.textContent = '已保存密钥 (' + (keyMaskText || '****') + ')，留空将保留原密钥';
         } else {
-          keyHint.textContent = '仅存本机扩展隔离缓存，本地 Ollama 可留空';
+          keyHint.textContent = '仅存本机扩展隔离存储，本地 Ollama 可留空';
         }
       }
 
@@ -1248,7 +1248,7 @@
         } else if (sttHasKeyWithoutSecret && inputSttApiKey && !inputSttApiKey.value) {
           sttKeyHint.textContent = '已保存转写密钥 (' + (sttKeyMaskText || '****') + ')，留空将保留原密钥';
         } else {
-          sttKeyHint.textContent = '仅存本机扩展隔离缓存，本地 Whisper 可留空';
+          sttKeyHint.textContent = '仅存本机扩展隔离存储，本地 Whisper 可留空';
         }
       }
       if (!sttPermBadge) return;

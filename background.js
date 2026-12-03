@@ -566,7 +566,7 @@ const VOICE_CLONE_REGIONS = ['cn-beijing', 'ap-southeast-1'];
 const VOICE_CLONE_QUOTA_HOST = 'cn.unipus_helper.bailian_quota';
 const voiceCloneQuotaRequests = new Map();
 const VOICE_CLONE_STATES = { OK: 'OK', DEPLOYING: 'DEPLOYING', UNDEPLOYED: 'UNDEPLOYED' };
-const VOICE_CLONE_CFG_CACHE_URL = 'https://unipus-helper.local/voice-clone-config';
+const VOICE_CLONE_CONFIG_KEY = 'voice-clone-config';
 const DEFAULT_VOICE_CLONE_CONFIG = {
   regionId: 'cn-beijing',
   workspaceId: '',
@@ -823,39 +823,27 @@ async function loadVoiceCloneConfigUnlockedWithStatus(expectedVersion) {
     voiceCloneCfgRevisionMem = rev;
     return def;
   };
-  if (typeof caches === 'undefined' || !caches || typeof caches.open !== 'function') {
-    return { ok: true, found: false, cfg: fallbackDefault() };
-  }
-  let lastErr = null;
   for (let attempt = 0; attempt < 2; attempt++) {
     try {
-      const cache = await caches.open(ONBOARD_CACHE_NAME);
+      const raw = await readConfigRecord(VOICE_CLONE_CONFIG_KEY, cloneVoiceCloneConfig);
       if (checkStale()) return { ok: false, stale: true };
-      const resp = (cache && typeof cache.match === 'function')
-        ? await cache.match(VOICE_CLONE_CFG_CACHE_URL)
-        : undefined;
-      if (checkStale()) return { ok: false, stale: true };
-      if (!resp) {
+      if (raw === undefined) {
         return { ok: true, found: false, cfg: fallbackDefault() };
       }
-      const j = await resp.json();
-      if (checkStale()) return { ok: false, stale: true };
-      const cfg = sanitizeVoiceCloneConfig(j, DEFAULT_VOICE_CLONE_CONFIG);
+      const cfg = cloneVoiceCloneConfig(raw);
       const rev = Math.max(parseConfigRevision(cfg.revision, 0), voiceCloneCfgRevisionMem || 0);
       cfg.revision = rev;
-      if (checkStale()) return { ok: false, stale: true };
       voiceCloneCfgRevisionMem = rev;
       voiceCloneCfgMem = cfg;
       return { ok: true, found: true, cfg: cloneVoiceCloneConfig(cfg) };
-    } catch (e) {
-      lastErr = e;
+    } catch (_) {
       if (checkStale()) return { ok: false, stale: true };
     }
   }
   return {
     ok: false,
     found: false,
-    err: String((lastErr && lastErr.message) || lastErr || '读取声音克隆配置失败')
+    err: '读取声音克隆配置失败，请重试'
   };
 }
 
@@ -1052,22 +1040,12 @@ async function saveVoiceCloneConfig(patch, clearAll) {
     // 落盘前先递增版本号，使任何在途冷启动旧读无法再把旧密钥写回内存
     voiceCloneCfgVersion++;
     bumpedBeforeWrite = true;
-    if (typeof caches !== 'undefined' && caches && typeof caches.open === 'function') {
-      try {
-        const cache = await caches.open(ONBOARD_CACHE_NAME);
-        if (!cache || typeof cache.put !== 'function') {
-          throw new Error('Cache API 不可用');
-        }
-        await cache.put(
-          VOICE_CLONE_CFG_CACHE_URL,
-          new Response(JSON.stringify(next), {
-            headers: { 'Content-Type': 'application/json' }
-          })
-        );
-      } catch (e) {
-        voiceCloneCfgMem = null;
-        return { ok: false, err: '保存声音克隆配置失败：' + String((e && e.message) || e) };
-      }
+    try {
+      const clearsKey = clearAll || (Boolean(cur.apiKey) && !next.apiKey);
+      await writeConfigRecord(VOICE_CLONE_CONFIG_KEY, next, cloneVoiceCloneConfig, clearsKey);
+    } catch (_) {
+      voiceCloneCfgMem = null;
+      return { ok: false, err: '保存声音克隆配置失败，请重试' };
     }
     voiceCloneCfgRevisionMem = next.revision;
     voiceCloneCfgMem = next;
@@ -2980,11 +2958,160 @@ if (chrome.runtime && chrome.runtime.onInstalled && chrome.runtime.onInstalled.a
         await saveOnboardState({ ack: false, guide: false });
       }
     } catch (e) { /* ignore */ }
+    // 升级时主动迁移，迁移中断或失败还会在下次读取时继续尝试。
+    await Promise.all([loadAiConfig(), readVoiceCloneConfig()]);
   });
 }
 
-/* ---------------- AI 配置隔离存储与接口调度（Cache API + 内存缓存） ---------------- */
-const AI_CFG_CACHE_URL = 'https://unipus-helper.local/ai-config';
+/* ---------------- 主 AI 与声音克隆配置持久化 ---------------- */
+const AI_CONFIG_KEY = 'ai-config';
+const CONFIG_CACHE_PREFIX = 'https://unipus-helper.local/';
+const configMigrations = new Map();
+let configStorageReady = null;
+
+async function getProtectedConfigStorage() {
+  const storage = chrome.storage && chrome.storage.local;
+  // 较早的浏览器继续使用扩展隔离缓存，避免将密钥写入无法限制访问的存储区域。
+  if (!storage || typeof storage.setAccessLevel !== 'function') return null;
+  if (!configStorageReady) {
+    configStorageReady = Promise.resolve().then(function () {
+      return storage.setAccessLevel({ accessLevel: 'TRUSTED_CONTEXTS' });
+    }).catch(function (err) {
+      configStorageReady = null;
+      throw err;
+    });
+  }
+  await configStorageReady;
+  return storage;
+}
+
+function checkConfigRecord(record) {
+  if (record !== undefined && (!record || typeof record !== 'object' || Array.isArray(record))) {
+    throw new SyntaxError('配置记录格式无效');
+  }
+  return record;
+}
+
+async function readLocalConfigRecord(storage, key) {
+  return checkConfigRecord((await storage.get(key))[key]);
+}
+
+async function readLegacyConfigRecord(cache, key) {
+  const response = await cache.match(CONFIG_CACHE_PREFIX + key);
+  return response ? checkConfigRecord(await response.json()) : undefined;
+}
+
+async function verifyConfigRecord(read, expected, normalize, requireReadBack) {
+  let actual;
+  try {
+    actual = await read();
+  } catch (firstError) {
+    if (firstError instanceof SyntaxError) throw firstError;
+    try {
+      actual = await read();
+    } catch (retryError) {
+      if (requireReadBack || retryError instanceof SyntaxError) throw retryError;
+      // 普通保存已收到写入成功确认，连续的临时读盘错误不会将其误报为失败。
+      return;
+    }
+  }
+  if (actual === undefined || JSON.stringify(normalize(actual)) !== JSON.stringify(normalize(expected))) {
+    throw new Error('配置写入后读回不一致');
+  }
+}
+
+function configCleanupKey(key) {
+  return key + '-legacy-cleanup-pending';
+}
+
+async function readLocalConfigState(storage, key) {
+  const pendingKey = configCleanupKey(key);
+  const entries = await storage.get([key, pendingKey]);
+  return { config: checkConfigRecord(entries[key]), cleanupPending: entries[pendingKey] === true };
+}
+
+async function discardLegacyConfigRecord(storage, cache, key) {
+  const url = CONFIG_CACHE_PREFIX + key;
+  const removed = await cache.delete(url);
+  if (!removed && await cache.match(url)) {
+    throw new Error('旧配置未能清除');
+  }
+  await storage.remove(configCleanupKey(key));
+}
+
+async function finishPendingConfigCleanup(storage, key, normalize) {
+  const cache = await caches.open(ONBOARD_CACHE_NAME);
+  const legacy = await readLegacyConfigRecord(cache, key);
+  if (legacy !== undefined) {
+    await verifyConfigRecord(function () { return readLocalConfigRecord(storage, key); }, legacy, normalize, true);
+  }
+  await discardLegacyConfigRecord(storage, cache, key);
+}
+
+async function migrateConfigRecord(storage, key, normalize) {
+  // 再读一次，防止并发读取拿到旧的空结果后覆盖刚写入的新配置。
+  const state = await readLocalConfigState(storage, key);
+  if (state.config !== undefined) {
+    if (state.cleanupPending) {
+      try {
+        await finishPendingConfigCleanup(storage, key, normalize);
+      } catch (_) { /* 当前配置仍可用，保留标记供下次冷启动或写入重试。 */ }
+    }
+    return state.config;
+  }
+  const cache = await caches.open(ONBOARD_CACHE_NAME);
+  const legacy = await readLegacyConfigRecord(cache, key);
+  if (legacy === undefined) return undefined;
+
+  const config = normalize(legacy);
+  await storage.set({ [key]: config, [configCleanupKey(key)]: true });
+  await verifyConfigRecord(function () { return readLocalConfigRecord(storage, key); }, config, normalize, true);
+  try {
+    await discardLegacyConfigRecord(storage, cache, key);
+  } catch (_) { /* 新记录可继续使用，保留标记供下次冷启动或写入重试。 */ }
+  return config;
+}
+
+async function readConfigRecord(key, normalize) {
+  const storage = await getProtectedConfigStorage();
+  if (!storage) return readLegacyConfigRecord(await caches.open(ONBOARD_CACHE_NAME), key);
+
+  const inFlight = configMigrations.get(key);
+  if (inFlight) return inFlight;
+  const state = await readLocalConfigState(storage, key);
+  const startedWhileReading = configMigrations.get(key);
+  if (startedWhileReading) return startedWhileReading;
+  if (state.config !== undefined && !state.cleanupPending) return state.config;
+  const migration = migrateConfigRecord(storage, key, normalize).finally(function () {
+    configMigrations.delete(key);
+  });
+  configMigrations.set(key, migration);
+  return migration;
+}
+
+async function writeConfigRecord(key, config, normalize, requireReadBack) {
+  const storage = await getProtectedConfigStorage();
+  if (!storage) {
+    const cache = await caches.open(ONBOARD_CACHE_NAME);
+    const saved = await cache.put(CONFIG_CACHE_PREFIX + key, new Response(JSON.stringify(config), {
+      headers: { 'Content-Type': 'application/json' }
+    }));
+    if (saved === false) throw new Error('配置写入被拒绝');
+    await verifyConfigRecord(function () { return readLegacyConfigRecord(cache, key); }, config, normalize, requireReadBack);
+    return;
+  }
+
+  await configMigrations.get(key);
+  const pendingKey = configCleanupKey(key);
+  if ((await storage.get(pendingKey))[pendingKey] === true) {
+    // 上次迁移如未能删除旧副本，先补做清理再接受改密钥或清空，避免保留旧密钥。
+    await finishPendingConfigCleanup(storage, key, normalize);
+  }
+  await storage.set({ [key]: config });
+  await verifyConfigRecord(function () { return readLocalConfigRecord(storage, key); }, config, normalize, requireReadBack);
+}
+
+/* ---------------- AI 配置与接口调度 ---------------- */
 const DEFAULT_AI_CONFIG = {
   baseUrl: '',
   apiKey: '',
@@ -3270,114 +3397,60 @@ async function hasHostPermission(originPattern) {
   });
 }
 
-// 内部无锁带状态读取：区分“未找到配置(found:false)”与“读盘失败(ok:false)”
-async function loadAiConfigUnlockedWithStatus() {
+function defaultAiConfigWithRevision() {
+  const cfg = cloneAiConfig(DEFAULT_AI_CONFIG);
+  cfg.revision = aiCfgRevisionMem || 0;
+  return cfg;
+}
+
+// 内部无锁带状态读取：区分记录缺失、读盘失败和因并发写入而过期的读结果。
+async function loadAiConfigUnlockedWithStatus(expectedVersion) {
   if (aiCfgMem) {
     const rev = Math.max(parseConfigRevision(aiCfgMem.revision, 0), aiCfgRevisionMem || 0);
     aiCfgMem.revision = rev;
     aiCfgRevisionMem = rev;
     return { ok: true, found: true, cfg: cloneAiConfig(aiCfgMem) };
   }
-  const applyFallbackDefault = function () {
-    const defCfg = cloneAiConfig(DEFAULT_AI_CONFIG);
-    const fallbackRev = aiCfgRevisionMem !== null ? aiCfgRevisionMem : 0;
-    defCfg.revision = fallbackRev;
-    aiCfgRevisionMem = fallbackRev;
-    return cloneAiConfig(defCfg);
+  const checkStale = function () {
+    return expectedVersion !== undefined && aiCfgVersion !== expectedVersion;
   };
-  if (typeof caches === 'undefined' || !caches || typeof caches.open !== 'function') {
-    return { ok: true, found: false, cfg: applyFallbackDefault() };
-  }
-  let lastErr = null;
   for (let attempt = 0; attempt < 2; attempt++) {
     try {
-      const cache = await caches.open(ONBOARD_CACHE_NAME);
-      const resp = (cache && typeof cache.match === 'function')
-        ? await cache.match(AI_CFG_CACHE_URL)
-        : undefined;
-      if (!resp) {
-        return { ok: true, found: false, cfg: applyFallbackDefault() };
+      const raw = await readConfigRecord(AI_CONFIG_KEY, sanitizeAiConfig);
+      if (checkStale()) return { ok: false, stale: true };
+      if (raw === undefined) {
+        return { ok: true, found: false, cfg: defaultAiConfigWithRevision() };
       }
-      const j = await resp.json();
-      const parsedCfg = sanitizeAiConfig(j, DEFAULT_AI_CONFIG);
+      const parsedCfg = sanitizeAiConfig(raw);
       const rev = Math.max(parseConfigRevision(parsedCfg.revision, 0), aiCfgRevisionMem || 0);
       parsedCfg.revision = rev;
       aiCfgRevisionMem = rev;
       aiCfgMem = parsedCfg;
       return { ok: true, found: true, cfg: cloneAiConfig(parsedCfg) };
-    } catch (e) {
-      lastErr = e;
+    } catch (_) {
+      if (checkStale()) return { ok: false, stale: true };
     }
   }
   return {
     ok: false,
     found: false,
-    err: String((lastErr && lastErr.message) || lastErr || '读取 AI 配置失败')
+    err: '无法读取本机配置，请重试'
   };
 }
 
-// 内部无锁读取：仅允许在 saveAiConfig 已持有 aiCfgWriteChain 锁的临界区内调用，避免死锁
-async function loadAiConfigUnlocked() {
-  const res = await loadAiConfigUnlockedWithStatus();
-  if (res.ok) return res.cfg;
-  const cfg = cloneAiConfig(DEFAULT_AI_CONFIG);
-  const fallbackRev = aiCfgRevisionMem !== null ? aiCfgRevisionMem : 0;
-  cfg.revision = fallbackRev;
-  aiCfgRevisionMem = fallbackRev;
-  return cloneAiConfig(cfg);
-}
-
-async function resolveLatestAiConfigAfterWrite() {
-  await aiCfgWriteChain;
-  if (aiCfgMem) {
-    return cloneAiConfig(aiCfgMem);
+async function readAiConfig() {
+  for (let attempt = 0; attempt < 4; attempt++) {
+    await aiCfgWriteChain;
+    const startVer = aiCfgVersion;
+    const result = await loadAiConfigUnlockedWithStatus(startVer);
+    if (!result.stale && aiCfgVersion === startVer) return result;
   }
-  return loadAiConfig();
+  return { ok: false, err: 'AI 配置正在更改，请重试' };
 }
 
 async function loadAiConfig() {
-  await aiCfgWriteChain;
-  if (aiCfgMem) {
-    const rev = Math.max(parseConfigRevision(aiCfgMem.revision, 0), aiCfgRevisionMem || 0);
-    aiCfgMem.revision = rev;
-    aiCfgRevisionMem = rev;
-    return cloneAiConfig(aiCfgMem);
-  }
-  const startVer = aiCfgVersion;
-  if (typeof caches !== 'undefined' && caches && typeof caches.open === 'function') {
-    try {
-      const cache = await caches.open(ONBOARD_CACHE_NAME);
-      if (aiCfgVersion !== startVer) {
-        return resolveLatestAiConfigAfterWrite();
-      }
-      const resp = (cache && typeof cache.match === 'function')
-        ? await cache.match(AI_CFG_CACHE_URL)
-        : undefined;
-      if (aiCfgVersion !== startVer) {
-        return resolveLatestAiConfigAfterWrite();
-      }
-      if (resp) {
-        const j = await resp.json();
-        if (aiCfgVersion !== startVer) {
-          return resolveLatestAiConfigAfterWrite();
-        }
-        const cfg = sanitizeAiConfig(j, DEFAULT_AI_CONFIG);
-        const rev = Math.max(parseConfigRevision(cfg.revision, 0), aiCfgRevisionMem || 0);
-        cfg.revision = rev;
-        aiCfgRevisionMem = rev;
-        aiCfgMem = cfg;
-        return cloneAiConfig(cfg);
-      }
-    } catch (e) { /* 忽略 Cache API 读取异常，回退默认空配置 */ }
-  }
-  if (aiCfgVersion !== startVer) {
-    return resolveLatestAiConfigAfterWrite();
-  }
-  const defCfg = cloneAiConfig(DEFAULT_AI_CONFIG);
-  const fallbackRev = aiCfgRevisionMem !== null ? aiCfgRevisionMem : 0;
-  defCfg.revision = fallbackRev;
-  aiCfgRevisionMem = fallbackRev;
-  return defCfg;
+  const result = await readAiConfig();
+  return result.ok ? result.cfg : defaultAiConfigWithRevision();
 }
 
 async function snapshotAiConfig() {
@@ -3385,7 +3458,8 @@ async function snapshotAiConfig() {
     const version = aiCfgVersion;
     const reqVersion = aiReqCfgVersion;
     const sttVersion = sttReqCfgVersion;
-    const cfg = await loadAiConfig();
+    const result = await readAiConfig();
+    const cfg = result.ok ? result.cfg : defaultAiConfigWithRevision();
     const endpoint = cfg.baseUrl && normalizeAiEndpoint(cfg.baseUrl);
     const rev = parseConfigRevision(cfg.revision, 0);
     // 老版本保存的配置尚未带数字修订号时，保持同一服务与模型在后台重启前后可识别。
@@ -3396,7 +3470,9 @@ async function snapshotAiConfig() {
         : 'unconfigured');
     // 返回给请求方的 version 是“请求相关配置”版本：只切换人设模式的保存不改变它，
     // 在途请求不会因此被判为 CONFIG_CHANGED；配置读取的完整性仍由上面的 aiCfgVersion 比对保证
-    if (version === aiCfgVersion) return { cfg: cfg, stamp: stamp, version: reqVersion, sttVersion: sttVersion };
+    if (version === aiCfgVersion) {
+      return { cfg: cfg, stamp: stamp, version: reqVersion, sttVersion: sttVersion, readError: result.err };
+    }
   }
 }
 
@@ -3412,9 +3488,6 @@ async function saveAiConfig(patch, clearAll) {
   let shouldBumpCfgVersion = false;
   let requestRelevantChange = false;
   try {
-    if (typeof caches === 'undefined' || !caches || typeof caches.open !== 'function') {
-      return { ok: false, code: 'STORAGE_UNAVAILABLE', err: '浏览器持久存储不可用，无法保存或清空 AI 配置' };
-    }
     const curRes = await loadAiConfigUnlockedWithStatus();
     if (!curRes.ok) {
       return {
@@ -3447,49 +3520,11 @@ async function saveAiConfig(patch, clearAll) {
       abortActiveAiRequests('', null, { allowAll: true });
       const nextRevision = currentRevision + 1;
       const cleared = Object.assign(cloneAiConfig(DEFAULT_AI_CONFIG), { revision: nextRevision });
-      let cacheClearOk = true;
-      let cacheClearErr = '';
-      if (typeof caches !== 'undefined' && caches && typeof caches.open === 'function') {
-        try {
-          const cache = await caches.open(ONBOARD_CACHE_NAME);
-          if (!cache || typeof cache.put !== 'function') {
-            throw new Error('Cache API 不可用');
-          }
-          const putRes = await cache.put(
-            AI_CFG_CACHE_URL,
-            new Response(JSON.stringify(cleared), {
-              headers: { 'Content-Type': 'application/json' }
-            })
-          );
-          if (putRes === false) {
-            throw new Error('持久化清空写入被拒绝');
-          }
-          if (typeof cache.match === 'function') {
-            const verifyResp = await cache.match(AI_CFG_CACHE_URL);
-            if (!verifyResp) {
-              throw new Error('持久化清空后读回为空');
-            }
-            const verifyJson = await verifyResp.json();
-            const verifyCfg = sanitizeAiConfig(verifyJson, DEFAULT_AI_CONFIG);
-            if (verifyCfg.revision !== nextRevision || Boolean(verifyCfg.apiKey) || Boolean(verifyCfg.sttApiKey)) {
-              throw new Error('持久化清空读回校验不一致');
-            }
-          }
-        } catch (e) {
-          cacheClearOk = false;
-          cacheClearErr = String((e && e.message) || e || '缓存访问异常');
-        }
-      }
-      if (!cacheClearOk) {
-        // 清空 Cache API 失败时重置内存镜像，避免后续读取假装已清空
+      try {
+        await writeConfigRecord(AI_CONFIG_KEY, cleared, sanitizeAiConfig, true);
+      } catch (_) {
         aiCfgMem = null;
-        return {
-          ok: false,
-          code: 'CACHE_CLEAR_FAILED',
-          err: '清空持久化配置缓存失败：' + (cacheClearErr || '无法更新缓存记录'),
-          _cacheClearFailed: true,
-          _cacheClearErr: cacheClearErr
-        };
+        return { ok: false, code: 'CACHE_CLEAR_FAILED', err: '清空本机 AI 配置失败，请重试' };
       }
       aiCfgRevisionMem = nextRevision;
       aiCfgVersion = Math.max(aiCfgVersion, nextRevision);
@@ -3579,110 +3614,13 @@ async function saveAiConfig(patch, clearAll) {
     } else if (sttChanged) {
       abortActiveAiRequests('', null, { allowAll: true, sttOnly: true });
     }
-    let cacheWriteOk = true;
-    let cacheWriteErr = '';
-    if (typeof caches !== 'undefined' && caches && typeof caches.open === 'function') {
-      let cache = null;
-      // 1. 仅对 caches.open 与 cache.put 写入步骤判定真实写入失败
-      try {
-        cache = await caches.open(ONBOARD_CACHE_NAME);
-        if (!cache || typeof cache.put !== 'function') {
-          throw new Error('Cache API 不可用');
-        }
-        const putRes = await cache.put(
-          AI_CFG_CACHE_URL,
-          new Response(JSON.stringify(next), {
-            headers: { 'Content-Type': 'application/json' }
-          })
-        );
-        if (putRes === false) {
-          throw new Error('持久化缓存写入被拒绝');
-        }
-      } catch (e) {
-        cacheWriteOk = false;
-        cacheWriteErr = String((e && e.message) || e || '无法写入持久化缓存');
-      }
-      // 2. cache.put 成功提交后再独立做读回校验，防止临时读错将已落盘的写入误报失败
-      if (cacheWriteOk && cache && typeof cache.match === 'function') {
-        let verifyResp = null;
-        let verifyReadThrew = false;
-        try {
-          verifyResp = await cache.match(AI_CFG_CACHE_URL);
-        } catch (readErr1) {
-          // 读回抛临时读取异常时先重试一次 cache.match
-          try {
-            verifyResp = await cache.match(AI_CFG_CACHE_URL);
-          } catch (readErr2) {
-            verifyReadThrew = true;
-          }
-        }
-        if (!verifyReadThrew) {
-          if (!verifyResp) {
-            cacheWriteOk = false;
-            cacheWriteErr = '持久化缓存写入后读回为空';
-          } else {
-            let verifyJson = null;
-            let verifyParsed = false;
-            try {
-              verifyJson = await verifyResp.json();
-              verifyParsed = true;
-            } catch (jsonErr1) {
-              if (jsonErr1 instanceof SyntaxError) {
-                cacheWriteOk = false;
-                cacheWriteErr = '持久化缓存写入校验数据损坏';
-              } else {
-                try {
-                  const retryResp = await cache.match(AI_CFG_CACHE_URL);
-                  if (!retryResp) {
-                    cacheWriteOk = false;
-                    cacheWriteErr = '持久化缓存写入后读回为空';
-                  } else {
-                    verifyJson = await retryResp.json();
-                    verifyParsed = true;
-                  }
-                } catch (jsonErr2) {
-                  if (jsonErr2 instanceof SyntaxError) {
-                    cacheWriteOk = false;
-                    cacheWriteErr = '持久化缓存写入校验数据损坏';
-                  }
-                  // 连续临时读异常：cache.put 已成功提交，不误报保存失败
-                }
-              }
-            }
-            if (cacheWriteOk && verifyParsed) {
-              const verifyCfg = sanitizeAiConfig(verifyJson, DEFAULT_AI_CONFIG);
-              if (
-                verifyCfg.baseUrl !== next.baseUrl ||
-                verifyCfg.apiKey !== next.apiKey ||
-                verifyCfg.model !== next.model ||
-                verifyCfg.temperature !== next.temperature ||
-                verifyCfg.customPrompt !== next.customPrompt ||
-                verifyCfg.personaMode !== next.personaMode ||
-                verifyCfg.sttEnabled !== next.sttEnabled ||
-                verifyCfg.sttMode !== next.sttMode ||
-                verifyCfg.sttBaseUrl !== next.sttBaseUrl ||
-                verifyCfg.sttApiKey !== next.sttApiKey ||
-                verifyCfg.sttModel !== next.sttModel ||
-                verifyCfg.revision !== next.revision
-              ) {
-                cacheWriteOk = false;
-                cacheWriteErr = '持久化缓存写入校验不一致';
-              }
-            }
-          }
-        }
-      }
-    }
-    if (!cacheWriteOk) {
-      // 写入持久化缓存失败时重置内存镜像并报错，严禁仅写内存却返回保存成功
+    try {
+      const clearsKey = p.clearKey === true || p.clearSttKey === true ||
+        (Boolean(cur.apiKey) && !next.apiKey) || (Boolean(cur.sttApiKey) && !next.sttApiKey);
+      await writeConfigRecord(AI_CONFIG_KEY, next, sanitizeAiConfig, clearsKey);
+    } catch (_) {
       aiCfgMem = null;
-      return {
-        ok: false,
-        code: 'CACHE_WRITE_FAILED',
-        err: '保存持久化配置缓存失败：' + cacheWriteErr,
-        _cacheWriteFailed: true,
-        _cacheWriteErr: cacheWriteErr
-      };
+      return { ok: false, code: 'CACHE_WRITE_FAILED', err: '保存本机 AI 配置失败，请重试' };
     }
     aiCfgRevisionMem = next.revision;
     aiCfgVersion = Math.max(aiCfgVersion, next.revision);
@@ -8171,6 +8109,10 @@ chrome.runtime.onMessage.addListener(function (msg, sender, sendResponse) {
 
     if (msg.type === 'GET_AI_CONFIG') {
       const data = await snapshotAiConfig();
+      if (data.readError) {
+        sendResponse({ ok: false, code: 'CONFIG_READ_FAILED', err: data.readError });
+        return;
+      }
       const isExt = isExtensionSender(sender);
       const allowSecret = isExt && msg.includeSecret === true;
       sendResponse(await buildPublicAiConfig(data.cfg, allowSecret, data.stamp, isExt));
@@ -8220,14 +8162,6 @@ chrome.runtime.onMessage.addListener(function (msg, sender, sendResponse) {
         : rawPatch;
       const saved = await saveAiConfig(patch, shouldClear);
       if (saved && saved.ok === false) {
-        if (shouldClear && saved._cacheClearFailed) {
-          sendResponse({
-            ok: false,
-            code: 'CACHE_CLEAR_FAILED',
-            err: saved.err || ('清空持久化配置缓存失败：' + (saved._cacheClearErr || '无法删除缓存记录'))
-          });
-          return;
-        }
         sendResponse(saved);
         return;
       }
