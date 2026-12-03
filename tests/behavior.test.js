@@ -902,6 +902,7 @@ function loadBackgroundSandbox(opts) {
     requestAudioTranscription: typeof requestAudioTranscription !== 'undefined' ? requestAudioTranscription : undefined,
     handleAiSttTest: typeof handleAiSttTest !== 'undefined' ? handleAiSttTest : undefined,
     handleTranscribeAudio: typeof handleTranscribeAudio !== 'undefined' ? handleTranscribeAudio : undefined,
+    readAudioTransferStream,
     extractMultiChoiceLetters: typeof extractMultiChoiceLetters !== 'undefined' ? extractMultiChoiceLetters : undefined,
     getAiCfgVersion: () => aiCfgVersion,
     getAiReqCfgVersion: () => aiReqCfgVersion
@@ -1387,6 +1388,8 @@ function loadContentSandbox(opts) {
       get fetchUnitProgressLeafMap() { return typeof fetchUnitProgressLeafMap !== 'undefined' ? fetchUnitProgressLeafMap : undefined; },
       get clickNavElWithRetry() { return typeof clickNavElWithRetry !== 'undefined' ? clickNavElWithRetry : undefined; },
       get getAudioB64() { return typeof getAudioB64 !== 'undefined' ? getAudioB64 : undefined; },
+      get readOriginalAudioResponse() { return readOriginalAudioResponse; },
+      get validateDecodedAudioDuration() { return validateDecodedAudioDuration; },
       get continuousCompletedCount() { return typeof continuousCompletedCount !== 'undefined' ? continuousCompletedCount : undefined; },
       get maybeAttachListeningTranscript() { return typeof maybeAttachListeningTranscript !== 'undefined' ? maybeAttachListeningTranscript : undefined; },
       get captureExerciseMaterialScreenshot() { return typeof captureExerciseMaterialScreenshot !== 'undefined' ? captureExerciseMaterialScreenshot : undefined; },
@@ -4492,6 +4495,13 @@ test('38.frontend_ui_a11y_and_dom_fixes: 问答Toast隔离、锁态与方向键�
     assert.strictEqual(cbA.checked, true, '目标项 A 应被勾选');
     assert.strictEqual(cbB.checked, true, '目标项 B 应被勾选');
     assert.strictEqual(cbC.checked, false, '非目标预勾选项 C 必须被取消勾选');
+    const invalidBatch = await api.executeGenericActionBatch(
+      [{ id: 'G1', op: 'check', values: ['A', 'Z'] }],
+      [{ id: 'G1', controlType: 'checkbox_group', el: cbA, optionEls: [cbA, cbB, cbC] }],
+      { usedEval: false, cdpAttached: false }
+    );
+    assert.strictEqual(invalidBatch.applied, 0);
+    assert.deepStrictEqual([cbA.checked, cbB.checked, cbC.checked], [true, true, false], '非法项应拒绝整组，不改已有勾选');
 
     // 5) Set-of-Mark 截图在外层窗口发生文档滚动时叠加 scrollX / scrollY
     win.scrollX = 45;
@@ -4812,7 +4822,7 @@ test('40.multipage_speaking_record_stepinfo_offsets_and_continuous', async () =>
       if (msg.type === 'GET_ONBOARD_STATE') return { ok: true, ack: true, guide: true };
       if (msg.type === 'GET_AI_CONFIG') return { ok: true, configured: false, hostGranted: false };
       if (msg.type === 'GET_MEDIA_SINCE') {
-        return { urls: ['https://cdn.example.com/orig_' + (++mediaSeq) + '.mp3'] };
+        return { urls: ['https://ucontent.unipus.cn/test-fixtures/orig_' + (++mediaSeq) + '.mp3'] };
       }
       if (msg.type === 'GET_AUDIO') {
         return { ok: true, b64: Buffer.from('RIFF_TEST_AUDIO').toString('base64') };
@@ -5370,12 +5380,12 @@ test('42.speaking_multipage_antibleed_audit_review_and_generalization', async ()
     const q2Replay = h('svg', { class: 'sentencesToRead--record-circle-player-right-1w7mq' });
 
     q1Demo.addEventListener('click', () => {
-      recentMedia = ['https://orig.example.com/q1_transport.mp3'];
+      recentMedia = ['https://ucontent.unipus.cn/test-fixtures/q1_transport.mp3'];
       downloadedOrigUrls.push('click1');
     });
     q2Demo.addEventListener('click', () => {
       // 模拟上一题 HTTP 206 残留仍在 mediaSince 列表前部
-      recentMedia = ['https://orig.example.com/q1_transport.mp3', 'https://orig.example.com/q2_study_morning.mp3'];
+      recentMedia = ['https://ucontent.unipus.cn/test-fixtures/q1_transport.mp3', 'https://ucontent.unipus.cn/test-fixtures/q2_study_morning.mp3'];
       downloadedOrigUrls.push('click2');
     });
 
@@ -5666,6 +5676,89 @@ test('42.speaking_multipage_antibleed_audit_review_and_generalization', async ()
     assert.strictEqual(overflowTab2Clicked, true, '滚入后必须点击目标子标签');
   } finally {
     sbC.cleanup();
+  }
+});
+
+test('43a.review_replay_preserves_sparse_slots_scores_and_page_identity', async () => {
+  const course = 'course-v1:Test+Speaking6+2020_09';
+  const review = '#/' + course + '/courseware/u5/u5g231/p_1?sequence=review';
+  const url = name => 'https://clio.example.com/' + name + '.wav';
+  const rules = Array(4).fill('subjective_with_score');
+  const indexMap = { p_1: { c_1: { offset: 0, rules } } };
+  for (const scenario of ['scores', 'route-during-read', 'account-before-write', 'step-before-write']) {
+    const initialState = { p_1: { c_1: {} } };
+    let state = plain(initialState);
+    const answerList = {
+      1: { recordUrl: url('zero'), score: 0, recordDetail: { score: 0, correctness: 0, smooth: 0, completed: 0 } },
+      2: { recordUrl: url('unscored') },
+      3: { recordUrl: url('scored'), pct: 0.82 }
+    };
+    let signalPending, resume;
+    const pending = new Promise(resolve => { signalPending = resolve; });
+    const hold = new Promise(resolve => { resume = resolve; });
+    const sb = loadContentSandbox({
+      hash: review, fastTimers: true,
+      fetch: async () => {
+        if (scenario === 'route-during-read') { signalPending(); await hold; }
+        return new MockResponse({ code: 0, summary: { indexMap } });
+      },
+      onRuntimeMessage: async msg => {
+        if (msg.type !== 'EVAL') return { ok: true };
+        if (scenario.endsWith('before-write') && msg.expr.includes('healed:0')) { signalPending(); await hold; }
+        return { ok: true, value: String(vm.runInContext(msg.expr, sb.ctx)) };
+      }
+    });
+    try {
+      const { api, doc, h, win, localStore } = sb;
+      const oldKey = course + '-stu_replay_a-userstate.u5g231';
+      const otherKey = scenario === 'account-before-write'
+        ? course + '-stu_replay_b-userstate.u5g231' : course + '-stu_replay_a-userstate.u5g232';
+      localStore.setItem('userInfo', JSON.stringify({ userId: 'stu_replay_a' }));
+      localStore.setItem(oldKey, JSON.stringify(initialState));
+      localStore.setItem(otherKey, JSON.stringify(initialState));
+      const step = h('div', { class: 'stepInfo', text: '1/2' });
+      doc.body.appendChild(step);
+      doc.body.appendChild(h('div', { class: 'score-banner', text: '本次得分：82' }));
+      const wrapper = h('ol', { class: 'sentencesToRead--wrapper' }, [
+        h('li', { class: 'sentencesToRead--item', text: 'A review sentence.' })
+      ]);
+      wrapper['__reactInternalInstance$replay'] = {
+        _currentElement: { _owner: { _instance: { props: {
+          get userstate() { return state; },
+          courseSummary: { summary: { indexMap, answerList } },
+          courseSummaryActions: { setUserAnswer() { throw new Error('回放修复不应更改答案汇总'); } },
+          userstateActions: { saveData: next => { state = next; } }
+        } }, _currentElement: { _owner: null } } }
+      };
+      doc.body.appendChild(wrapper);
+      const healing = api.healReviewSpeakingReplayIfNeeded(true);
+      if (scenario === 'scores') {
+        assert.strictEqual(await healing, true);
+        for (const stored of [state, JSON.parse(localStore.getItem(oldKey))]) {
+          for (const entries of [stored.p_1.c_1, stored.p_1.c_1_0]) {
+            assert.deepStrictEqual(Object.keys(entries), ['1', '2', '3']);
+            assert.strictEqual(entries[1].recordUrl, url('zero'));
+            for (const field of ['score', 'correctness', 'smooth', 'completed']) assert.strictEqual(entries[1][field], 0);
+            assert.strictEqual(entries[2].recordUrl, url('unscored'));
+            assert.strictEqual(entries[2].score, undefined);
+            assert.strictEqual(entries[3].recordUrl, url('scored'));
+            assert.strictEqual(entries[3].score, 82);
+          }
+        }
+      } else {
+        if (await Promise.race([pending.then(() => true), healing.then(() => false)]) !== true) {
+          assert.fail('回放修复应已进入异步读取或排队写入');
+        }
+        if (scenario === 'route-during-read') win.location.hash = review.replace('u5g231', 'u5g232');
+        if (scenario === 'account-before-write') localStore.setItem('userInfo', JSON.stringify({ userId: 'stu_replay_b' }));
+        if (scenario === 'step-before-write') step.textContent = '2/2';
+        resume();
+        assert.strictEqual(await healing, false);
+        assert.deepStrictEqual(plain(state), initialState);
+        assert.deepStrictEqual(JSON.parse(localStore.getItem(oldKey)), initialState);
+        assert.deepStrictEqual(JSON.parse(localStore.getItem(otherKey)), initialState);
+      }
+    } finally { resume(); sb.cleanup(); }
   }
 });
 
@@ -7704,6 +7797,103 @@ test('52.bg_scoped_epoch_debugger_race_abort_propagation_and_redirect_guard', as
 });
 
 // 53. 前台跨节按钮误判防护、否定选中类名、连字符 OpenID 与登出 Fail-Closed、显式重号防顺位错填与桌宠遮罩配对
+test('52a.original_audio_bounded_download: 原音下载和页内回退采用相同限制并可中止', async () => {
+  const url = 'https://ucontent.unipus.cn/test-fixtures/original.wav';
+  const sender = { id: 'ext-test-id', frameId: 0, tab: { id: 12, url: 'https://ucontent.unipus.cn/_utalk2_default/pc.html' } };
+  const bgCalls = [];
+  const pageCalls = [];
+  let respondBackground;
+  let respondPage;
+  const bg = loadBackgroundSandbox({ fetch: async (_url, options) => { bgCalls.push(options); return respondBackground(options); } });
+  const invokeBg = msg => new Promise(resolve => bg.listeners.onMessage(msg, sender, resolve));
+  const sb = loadContentSandbox({
+    fetch: async (_url, options) => { pageCalls.push(options); return respondPage(options); },
+    onRuntimeMessage: msg => /^GET_AUDIO/.test(msg.type) ? invokeBg(msg) : { ok: true },
+  });
+  const wav = Buffer.from(bg.exportsObj.buildSilentTestWavBytes());
+  const fixture = ({ mime = 'application/octet-stream', chunks = [wav], size, hooks = {} } = {}) => ({
+    ok: true, status: 200, url,
+    headers: { get: name => name === 'content-type' ? mime : (name === 'content-length' ? size ?? null : null) },
+    body: Object.assign(mockMediaStream(chunks, hooks), { cancel: hooks.onCancel }),
+  });
+  try {
+    respondBackground = () => fixture();
+    assert.strictEqual(await sb.api.getAudioB64(url), wav.toString('base64'));
+    assert.strictEqual(bgCalls.at(-1).redirect, 'manual');
+    assert.strictEqual(pageCalls.length, 0);
+
+    let cancelled = 0;
+    respondBackground = () => ({ ok: false, status: 0, type: 'opaqueredirect', body: { cancel() { cancelled++; } } });
+    await assert.rejects(sb.api.getAudioB64(url), /audio-redirect/);
+    assert.strictEqual(cancelled, 1);
+    assert.strictEqual(pageCalls.length, 0, '后台拒绝重定向后无需回退');
+
+    for (const media of [
+      { mime: 'text/html', chunks: [Buffer.from('<html>not media</html>')] },
+      { mime: 'audio/wav', chunks: [] },
+      { mime: 'application/octet-stream', chunks: [Buffer.from('not media')] },
+      { size: 25 * 1024 * 1024 + 1 },
+    ]) {
+      respondBackground = () => fixture(media);
+      await assert.rejects(sb.api.getAudioB64(url), /invalid-audio|audio-too-large/);
+    }
+    assert.strictEqual(pageCalls.length, 0, '后台拒绝类型和大小后无需回退');
+
+    respondBackground = () => ({ ok: false, status: 503 });
+    respondPage = () => fixture({ mime: null });
+    assert.strictEqual(await sb.api.getAudioB64(url), wav.toString('base64'));
+    assert.strictEqual(pageCalls.at(-1).redirect, 'manual');
+    for (const response of [
+      () => ({ ok: false, status: 0, type: 'opaqueredirect' }),
+      () => ({ ...fixture(), redirected: true }),
+      () => fixture({ mime: 'text/html' }),
+    ]) {
+      respondPage = response;
+      const before = pageCalls.length;
+      await assert.rejects(sb.api.getAudioB64(url), /audio-redirect|invalid-audio/);
+      assert.strictEqual(pageCalls.length, before + 1, '页内明确拒绝时无需再试另一种凭证模式');
+    }
+
+    const MiB = 1024 * 1024;
+    const block = Buffer.alloc(MiB);
+    wav.copy(block);
+    for (const reader of [bg.exportsObj.readAudioTransferStream, sb.api.readOriginalAudioResponse]) {
+      const accepted = await reader(fixture({ chunks: Array(25).fill(block) }));
+      assert.strictEqual(accepted.bytes.byteLength, 25 * MiB, '无 Content-Length 仍可接受等于上限的合法媒体');
+      let stops = 0;
+      const denied = await reader(fixture({
+        chunks: [...Array(25).fill(block), Buffer.from([0])], hooks: { onCancel: () => { stops++; } }
+      }));
+      assert.strictEqual(denied.ok, false);
+      assert.strictEqual(stops, 1, '实际字节超限时立即取消读取');
+    }
+    assert.doesNotThrow(() => sb.api.validateDecodedAudioDuration({ duration: 300 }, 300));
+    assert.throws(() => sb.api.validateDecodedAudioDuration({ duration: 301 }, 300), /时长超过/);
+
+    let started;
+    respondBackground = options => new Promise((_resolve, reject) => {
+      options.signal.addEventListener('abort', () => reject(new Error('download cancelled')), { once: true });
+      started(options.signal);
+    });
+    const waiting = new Promise(resolve => { started = resolve; });
+    const downloading = sb.api.getAudioB64(url);
+    const outcome = assert.rejects(downloading, /已中止/);
+    const signal = await waiting;
+    sb.api.requestAbort();
+    await outcome;
+    assert.strictEqual(signal.aborted, true, '用户中止会取消已发出的后台下载');
+
+    const waitingTab = new Promise(resolve => { started = resolve; });
+    const closing = invokeBg({ type: 'GET_AUDIO', url, reqId: 'tab-closing' });
+    const closingSignal = await waitingTab;
+    bg.listeners.onTabRemoved(sender.tab.id);
+    assert.strictEqual((await closing).err, 'audio-aborted');
+    assert.strictEqual(closingSignal.aborted, true, '标签关闭会取消本标签下载');
+  } finally {
+    sb.cleanup();
+  }
+});
+
 test('53.fe_cross_sec_nav_unchecked_class_generic_cov_openid_hyphen_and_pet_shield', async () => {
   const sb = loadContentSandbox({
     hash: '#/course-v1:Org+Course+2025/courseware/u5/u5g82/u5g85/u5g86/p_1'
@@ -12633,6 +12823,11 @@ test('71.sequence_pc_matching_verifies_every_row_after_rerender', async () => {
       assert.strictEqual(await api.applyGenericExerciseActions(solution), 5);
       assert.strictEqual(dragCount(), completedDragCount, '重复执行已完成的方案不得再次拖动');
       assert.deepStrictEqual(readLayout(), expected);
+
+      submit.scrollIntoView = () => { order = initial.slice(); renderRows(); };
+      assert.strictEqual(await api.applyAiResultToPage('generic_exercise', solution, true), false);
+      assert.strictEqual(submitClicks, 0, '点击前配对排列被重置时必须暂停提交');
+      assert.deepStrictEqual(readLayout(), initial);
     } finally {
       clearTimeout(settleTimer);
       sandbox.cleanup();
@@ -17934,14 +18129,20 @@ test('96.v360_27_issues_and_clone_noretry: 审计修复、全托管低分重试�
   await delay(20);
   assert.strictEqual(vcDetailsBox.open, false);
 
-  // #20 伪造父窗口 origin / source 必须忽略；合法 parent + origin 才展开
+  // #20 聚焦消息必须匹配父窗口、课程来源和消息标识
   const dispatchVcMsg = (ev) => (vcWinListeners.message || []).forEach((fn) => fn(ev));
-  dispatchVcMsg({ source: fakeParent, origin: 'https://evil.example', data: { type: 'UH_FOCUS_SECTION', section: 'voice-clone' } });
+  const focusPayload = { type: 'UH_FOCUS_SECTION', section: 'voice-clone' };
+  const focusMessage = { ...focusPayload, source: 'unipus-helper-parent' };
+  dispatchVcMsg({ source: fakeParent, origin: 'https://evil.example', data: focusMessage });
   assert.strictEqual(vcDetailsBox.open, false, '非 Unipus 合法 origin 的 UH_FOCUS_SECTION 必须忽略');
-  dispatchVcMsg({ source: { other: true }, origin: 'https://ucontent.unipus.cn', data: { type: 'UH_FOCUS_SECTION', section: 'voice-clone' } });
+  dispatchVcMsg({ source: { other: true }, origin: 'https://ucontent.unipus.cn', data: focusMessage });
   assert.strictEqual(vcDetailsBox.open, false, '非 window.parent 的 UH_FOCUS_SECTION 必须忽略');
-  dispatchVcMsg({ source: fakeParent, origin: 'https://ucontent.unipus.cn', data: { type: 'UH_FOCUS_SECTION', section: 'voice-clone' } });
-  assert.strictEqual(vcDetailsBox.open, true, '合法 parent 与 origin 的 UH_FOCUS_SECTION 应展开克隆折叠区');
+  dispatchVcMsg({ source: fakeParent, origin: 'https://ucontent.unipus.cn', data: focusPayload });
+  assert.strictEqual(vcDetailsBox.open, false, '缺少消息标识的 UH_FOCUS_SECTION 必须忽略');
+  dispatchVcMsg({ source: fakeParent, origin: 'https://ucontent.unipus.cn', data: { ...focusPayload, source: 'other' } });
+  assert.strictEqual(vcDetailsBox.open, false, '消息标识错误的 UH_FOCUS_SECTION 必须忽略');
+  dispatchVcMsg({ source: fakeParent, origin: 'https://ucontent.unipus.cn', data: focusMessage });
+  assert.strictEqual(vcDetailsBox.open, true, '父窗口、来源与消息标识都有效时，应展开克隆折叠区');
 
   // #27 点击 confirmModal 遮罩自身可关闭并返回 cancel
   vcNode('voice').value = vClone;
@@ -18537,12 +18738,118 @@ test('111.ai_reference_and_short_answer_write_confirmation: 参考生成与作�
   } finally { sb.cleanup(); }
 });
 
+test('113.submission_rechecks_answer_targets: 分组空、下拉实际选项和简答旧值', async () => {
+  const sb = mediaReviewSandbox(msg => {
+    if (msg.type === 'EVAL') return { ok: true, value: String(vm.runInContext(msg.expr, sb.ctx)) };
+    return { ok: true, receipts: [] };
+  });
+  try {
+    const { api, doc, h } = sb;
+    const main = h('main', { class: 'pclayout--main' });
+    const submit = h('button', { type: 'button', text: '提 交', rect: { left: 220, top: 350, width: 90, height: 34 } });
+    let clicks = 0;
+    submit.addEventListener('click', () => { clicks++; });
+    doc.body.appendChild(main);
+    doc.body.appendChild(submit);
+    await api.boot();
+    const group = (prompt, words, attrs) => h('div', { class: 'banked-cloze' }, [
+      h('p', { class: 'bc-passage' }, [prompt, h('input', attrs)]),
+      h('ul', { class: 'bc-options' }, words.map(word => h('li', { text: word })))
+    ]);
+    for (const attrs of [{ type: 'text' }, { class: 'bc-input', type: 'text' }]) {
+      main.appendChild(group('Choose fruit. ', ['A. apples', 'B. pears'], attrs));
+      main.appendChild(group('Choose a tool. ', ['A. pliers', 'B. hammer'], { type: 'text' }));
+      const payload = api.extractPageForAi('banked_cloze');
+      assert.strictEqual(payload.blankCount, 2);
+      assert.deepStrictEqual(plain(payload.clozeGroups.map(g => g.blankIndices)), [[1], [2]]);
+      const firstOnly = { structured: { blanks: [{ blank: 1, letter: 'A' }] } };
+      assert.strictEqual(await api.applyAiResultToPage('banked_cloze', firstOnly, true), false);
+      assert.strictEqual(clicks, 0);
+      const complete = { structured: { blanks: [{ blank: 1, letter: 'A' }, { blank: 2, letter: 'A' }] } };
+      assert.strictEqual(await api.applyBankedCloze(complete), 2);
+      assert.deepStrictEqual(main.querySelectorAll('input').map(el => el.value), ['apples', 'pliers']);
+      main.innerHTML = '';
+    }
+
+    const label = h('span', { class: 'Select-value-label', text: '请选择' });
+    const control = h('div', { class: 'Select-control' }, [label]);
+    const select = h('div', { class: 'Select dropdown-select is-open' }, [control]);
+    const menu = h('div', { class: 'Select-menu-outer' });
+    let accepted = 'plums';
+    for (const text of ['apples', 'pears', 'plums']) {
+      const option = h('div', { class: 'Select-option', role: 'option', text });
+      option.addEventListener('click', () => { label.textContent = accepted; });
+      menu.appendChild(option);
+    }
+    select.appendChild(menu);
+    main.appendChild(h('div', { class: 'question-item' }, [h('span', { text: 'Choose pears.' }), select]));
+    const chooseB = { structured: { answers: [{ index: 1, choice: 'B' }] } };
+    assert.strictEqual(await api.applyAiResultToPage('objective_choice', chooseB, true), false);
+    assert.strictEqual(label.textContent, 'plums');
+    assert.strictEqual(clicks, 0);
+    accepted = 'pears';
+    assert.strictEqual(await api.applyObjectiveChoice(chooseB), 1);
+    assert.strictEqual(label.textContent, 'pears');
+    label.textContent = '请选择';
+    accepted = 'B';
+    assert.strictEqual(await api.applyObjectiveChoice(chooseB), 1, '唯一对应 B 的字母回显可核对');
+    const opts = menu.querySelectorAll('[role="option"]');
+    opts[0].textContent = 'B';
+    assert.strictEqual(await api.applyObjectiveChoice(chooseB), 0, 'B 同时也是其他选项的正文时不能确认');
+    opts[0].textContent = 'A. pears';
+    opts[1].textContent = 'B. pears';
+    accepted = 'pears';
+    label.textContent = '请选择';
+    assert.strictEqual(await api.applyObjectiveChoice(chooseB), 0, '重复选项的纯文案回显不能确认');
+    accepted = 'B. pears';
+    assert.strictEqual(await api.applyObjectiveChoice(chooseB), 1, '带唯一字母和完整文案的回显可以确认');
+    opts[0].textContent = 'US';
+    opts[1].textContent = 'us';
+    label.textContent = '请选择';
+    accepted = 'Us';
+    assert.strictEqual(await api.applyObjectiveChoice(chooseB), 0, '归一化成两个选项时不能确认');
+    accepted = 'us';
+    assert.strictEqual(await api.applyObjectiveChoice(chooseB), 1, '区分大小写后唯一命中');
+    opts[1].textContent = 'Sam’s pear';
+    label.textContent = '请选择';
+    accepted = "Sam's\u00a0pear";
+    assert.strictEqual(await api.applyObjectiveChoice(chooseB), 1, '弯引号及不换行空格可唯一映射到目标');
+    main.innerHTML = '';
+
+    const fields = ['First', 'Second'].map(prompt => {
+      const field = h('textarea', { class: 'writing--textarea', rect: { width: 200, height: 70 } });
+      main.appendChild(h('div', {}, [h('div', { class: 'writing--question', text: prompt }), field]));
+      return field;
+    });
+    fields[0].value = 'Previous saved draft';
+    let rejectFirstWrite = true;
+    fields[0].addEventListener('input', () => { if (rejectFirstWrite) fields[0].value = 'Previous saved draft'; });
+    const drafts = { structured: { drafts: [{ index: 1, draft: 'First updated answer' }, { index: 2, draft: 'Second updated answer' }] } };
+    assert.strictEqual(await api.applyAiResultToPage('short_answer', drafts, true), false);
+    assert.deepStrictEqual(fields.map(field => field.value), ['Previous saved draft', 'Second updated answer']);
+    assert.strictEqual(clicks, 0, '旧值回弹后，即使另一题写入成功也不能点击提交');
+    rejectFirstWrite = false;
+    fields[1].value = '';
+    let restoreOnSecond = true;
+    fields[1].addEventListener('input', () => { if (restoreOnSecond) fields[0].value = 'Earlier answer restored'; });
+    assert.strictEqual(await api.applyAiResultToPage('short_answer', drafts, true), false);
+    assert.deepStrictEqual(fields.map(field => field.value), ['Earlier answer restored', 'Second updated answer']);
+    assert.strictEqual(clicks, 0, '第二题输入时第一题才回弹，同样应暂停提交');
+    restoreOnSecond = false;
+    let scrolledToSubmit = false;
+    submit.scrollIntoView = () => { scrolledToSubmit = true; fields[0].value = 'Restored immediately before click'; };
+    assert.strictEqual(await api.applyAiResultToPage('short_answer', drafts, true), false);
+    assert.ok(scrolledToSubmit);
+    assert.strictEqual(clicks, 0, '最终点击前控件才回弹也应暂停');
+  } finally { sb.cleanup(); }
+});
+
 test('108.multiselect_rejects_entire_invalid_answer: 多选含非法项时不勾选也不提交', async () => {
   const sb = loadContentSandbox({ fastTimers: true });
   try {
     const { api, doc, h } = sb;
     const boxes = [];
-    const labels = ['Alpha', 'Beta', 'Gamma', 'Delta'].map((text, i) => {
+    const labels = ['Well-known', 'Beta', 'Gamma', 'Delta'].map((text, i) => {
       const box = h('input', { type: 'checkbox' });
       box.checked = false;
       boxes.push(box);
@@ -18566,12 +18873,190 @@ test('108.multiselect_rejects_entire_invalid_answer: 多选含非法项时不勾
       assert.deepStrictEqual(boxes.map(box => box.checked), [false, false, false, false]);
     }
     assert.strictEqual(submits, 0);
-    for (const result of ['A,C', ['A', 'C']].map(structured).concat({ rawText: '1. A,C' })) {
+    for (const result of ['A,C', 'A+C', 'A|C', 'A-C', '(A)+(C)', 'A. Well-known, C. Gamma', ['A', 'C']].map(structured).concat({ rawText: '1. A,C' })) {
       boxes.forEach(box => { box.checked = false; });
       assert.strictEqual(await api.applyObjectiveChoice(result), 1);
       assert.deepStrictEqual(boxes.map(box => box.checked), [true, false, true, false]);
     }
   } finally { sb.cleanup(); }
+});
+
+test('117.generic_completion_and_live_answers: 通用题重扫失败、漏题和晚变更拦截提交', async () => {
+  const rounds = {
+    reason: { ok: true, structured: { unsolvableReason: '缺少作答项', done: false, actions: [] } },
+    error: { ok: false, err: '暂时无法连接模型' },
+    empty: { ok: true, structured: { done: false, actions: [] } },
+    truncated: { ok: true, truncated: true, structured: { done: true, actions: [] } },
+    review: { ok: true, completenessIssues: ['仍有答案待核对'], structured: { done: true, actions: [] } },
+    finished: { ok: true, structured: { done: true, actions: [] } }
+  };
+  for (const scenario of ['first-reason', ...Object.keys(rounds), 'disappeared', 'submit-change', 'confirm-change']) {
+    let requests = 0;
+    const sb = mediaReviewSandbox(msg => {
+      if (msg.type === 'EVAL') return { ok: true, value: String(vm.runInContext(msg.expr, sb.ctx)) };
+      if (msg.type === 'AI_CHAT') { requests++; return rounds[scenario]; }
+      return { ok: true, receipts: [] };
+    });
+    try {
+      const { api, doc, h } = sb;
+      const input = h('input', { type: 'text', rect: { width: 130, height: 28 } });
+      const main = h('main', { id: 'main-top' }, [h('p', {}, ['First answer ', input])]);
+      if (scenario === 'disappeared') {
+        const second = h('p', {}, ['Second required answer ', h('input', { type: 'text', rect: { width: 130, height: 28 } })]);
+        main.appendChild(second);
+        input.addEventListener('input', () => { second.hidden = true; });
+      }
+      let submitClicks = 0;
+      let confirmClicks = 0;
+      const submit = h('button', { type: 'button', text: '提交', rect: { width: 90, height: 28 } });
+      const confirm = h('button', { type: 'button', text: '确定' });
+      const dialog = h('div', { class: 'ant-modal' }, [h('p', { text: '确认提交本次练习？' }), confirm]);
+      submit.addEventListener('click', () => { submitClicks++; doc.body.appendChild(dialog); });
+      confirm.addEventListener('click', () => { confirmClicks++; dialog.remove(); });
+      if (scenario === 'submit-change') submit.scrollIntoView = () => { input.value = 'Previous value'; };
+      if (scenario === 'confirm-change') confirm.scrollIntoView = () => { input.value = 'Previous value'; };
+      doc.body.appendChild(main);
+      doc.body.appendChild(submit);
+      await api.boot();
+      await api.refreshAiConfigState(true);
+      const controls = api.extractPageForAi('generic_exercise').controls;
+      const structured = { done: !rounds[scenario], actions: [{ op: 'type', id: controls[0].id, value: 'Answer one' }] };
+      if (scenario === 'first-reason') structured.unsolvableReason = '缺少素材';
+      await api.applyAiResultToPage('generic_exercise', { structured }, true);
+      assert.strictEqual(requests, rounds[scenario] ? 1 : 0, scenario);
+      assert.strictEqual(submitClicks, ['finished', 'confirm-change'].includes(scenario) ? 1 : 0, scenario);
+      assert.strictEqual(confirmClicks, scenario === 'finished' ? 1 : 0, scenario);
+      if (scenario === 'first-reason') assert.strictEqual(input.value, '');
+    } finally { sb.cleanup(); }
+  }
+});
+
+test('116.answer_account_identity: 同一题面切换账号时暂停写入、提交和确认', async () => {
+  for (const changeAt of ['write', 'submit', 'confirm']) {
+    const sb = mediaReviewSandbox(msg => {
+      if (msg.type === 'EVAL') return { ok: true, value: String(vm.runInContext(msg.expr, sb.ctx)) };
+      return { ok: true, receipts: [] };
+    });
+    try {
+      const { api, doc, h, localStore } = sb;
+      const switchAccount = () => { localStore.setItem('userInfo', JSON.stringify({ userId: 'stu_new' })); };
+      localStore.setItem('userInfo', JSON.stringify({ userId: 'stu_old' }));
+      const first = h('textarea', { class: 'writing--textarea' });
+      const second = h('textarea', { class: 'writing--textarea' });
+      const main = h('main', { id: 'main-top' }, [
+        h('div', {}, [h('div', { class: 'writing--question', text: 'First question.' }), first]),
+        h('div', {}, [h('div', { class: 'writing--question', text: 'Second question.' }), second])
+      ]);
+      const submit = h('button', { type: 'button', text: '提交' });
+      const confirm = h('button', { type: 'button', text: '确定' });
+      const dialog = h('div', { class: 'ant-modal' }, [h('p', { text: '确认提交本次练习？' }), confirm]);
+      let submitClicks = 0;
+      let confirmClicks = 0;
+      submit.addEventListener('click', () => { submitClicks++; doc.body.appendChild(dialog); });
+      confirm.addEventListener('click', () => { confirmClicks++; });
+      if (changeAt === 'write') first.addEventListener('input', switchAccount);
+      if (changeAt === 'submit') submit.scrollIntoView = switchAccount;
+      if (changeAt === 'confirm') confirm.scrollIntoView = switchAccount;
+      doc.body.appendChild(main);
+      doc.body.appendChild(submit);
+      await api.boot();
+      assert.strictEqual(api.getActiveChatAccountSig(), 'uid:stu_old');
+      assert.strictEqual(await api.applyAiResultToPage('short_answer', {
+        structured: { drafts: [{ index: 1, draft: 'First written answer.' }, { index: 2, draft: 'Second written answer.' }] }
+      }, true), false);
+      assert.strictEqual(api.getActiveChatAccountSig(), 'uid:stu_new');
+      assert.deepStrictEqual([submitClicks, confirmClicks], [changeAt === 'confirm' ? 1 : 0, 0]);
+      if (changeAt === 'write') assert.strictEqual(second.value, '');
+      assert.match(api.getStepText(), /课程账号已切换/);
+    } finally { sb.cleanup(); }
+  }
+
+  const sb = loadContentSandbox({ fastTimers: true });
+  try {
+    const { api, doc, h, localStore, win } = sb;
+    localStore.setItem('userInfo', JSON.stringify({ userId: 'stu_old' }));
+    const next = h('button', { type: 'button', text: '下一页', rect: { left: 200, top: 500, width: 64, height: 28 } });
+    const step = h('div', { class: 'pclayout--step', text: '1/2' });
+    doc.body.appendChild(h('main', { id: 'main-top' }, [step, h('textarea', { class: 'writing--textarea' }), next]));
+    let flips = 0;
+    next.scrollIntoView = () => { localStore.setItem('userInfo', JSON.stringify({ userId: 'stu_new' })); };
+    next.addEventListener('click', () => { flips++; step.textContent = '2/2'; });
+    await api.boot();
+    const initialHash = win.location.hash;
+    const account = api.getActiveChatAccountSig();
+    assert.strictEqual(await api.navigateExerciseToPage(2, () => api.getActiveChatAccountSig() === account), false);
+    assert.strictEqual(api.getActiveChatAccountSig(), 'uid:stu_new');
+    assert.strictEqual(win.location.hash, initialHash);
+    assert.strictEqual(flips, 0);
+  } finally { sb.cleanup(); }
+});
+
+test('114.objective_choice_rechecks_selected_options: 单选和复选在提交与确认前核对具体选项', async () => {
+  const hash = '#/course-v1:Test+Choice+2026/courseware/u1/u1g1/p_1';
+  for (const type of ['radio', 'checkbox']) {
+    for (const scenario of ['submit', 'confirm', 'unchanged']) {
+      let confirmClicks = 0;
+      const sb = mediaReviewSandbox(msg => {
+        if (msg.type === 'GET_SUBMIT_RECEIPT') {
+          return { ok: true, receipts: confirmClicks ? [mockFinalSubmitReceipt(msg.t, { path: '/course/api/submit/u1g1' })] : [] };
+        }
+        return { ok: true };
+      }, { hash });
+      try {
+        const { api, doc, h } = sb;
+        const multi = type === 'checkbox';
+        const target = multi ? 'AC' : 'A';
+        const other = multi ? 'BC' : 'B';
+        const optionBox = h('div', { class: multi ? 'multi-choice--options' : 'single-choice--options' });
+        const renderOptions = (checked = '') => {
+          optionBox.innerHTML = '';
+          const fields = [];
+          for (const letter of 'ABCD') {
+            const input = h('input', { type, name: 'answer' });
+            input.checked = checked.includes(letter);
+            fields.push(input);
+            const choose = () => {
+              if (multi) input.checked = !input.checked;
+              else fields.forEach(field => { field.checked = field === input; });
+            };
+            input.addEventListener('click', choose);
+            const label = h('label', {}, [input, letter + '. Option ' + letter]);
+            label.addEventListener('click', event => { if (event.target !== input) choose(); });
+            optionBox.appendChild(label);
+          }
+        };
+        const selection = () => optionBox.querySelectorAll('input').map((el, i) => el.checked ? 'ABCD'[i] : '').join('');
+        renderOptions(scenario === 'unchanged' ? target : '');
+        doc.body.appendChild(h('div', { class: 'questions--question' }, [h('p', { text: '1. Select the answer.' }), optionBox]));
+        const submit = h('button', { type: 'button', text: '提交' });
+        const confirm = h('button', { type: 'button', text: '确定' });
+        const dialog = h('div', { class: 'ant-modal' }, [h('p', { text: '确认提交本次练习？' }), confirm]);
+        let submitClicks = 0;
+        let beforeChange;
+        const change = () => { beforeChange = selection(); renderOptions(other); };
+        submit.addEventListener('click', () => { submitClicks++; doc.body.appendChild(dialog); });
+        confirm.addEventListener('click', () => { confirmClicks++; dialog.remove(); });
+        if (scenario === 'submit') submit.scrollIntoView = change;
+        if (scenario === 'confirm') confirm.scrollIntoView = change;
+        if (scenario === 'unchanged') submit.scrollIntoView = () => { renderOptions(selection()); };
+        doc.body.appendChild(submit);
+        await api.boot();
+        const result = await api.applyAiResultToPage('objective_choice', {
+          structured: { answers: [{ index: 1, choice: target }] }
+        }, true);
+        if (scenario === 'unchanged') {
+          assert.strictEqual(result, true);
+          assert.deepStrictEqual([submitClicks, confirmClicks, selection()], [1, 1, target]);
+        } else {
+          assert.strictEqual(result, false);
+          assert.deepStrictEqual([submitClicks, confirmClicks, beforeChange, selection()], [
+            scenario === 'submit' ? 0 : 1, 0, target, other
+          ]);
+          assert.match(api.getStepText(), /已填答案发生变化/);
+        }
+      } finally { sb.cleanup(); }
+    }
+  }
 });
 
 test('105.archive_migration_and_failed_permission_change: 保全其他账号的旧记录并核对清理与授权结果', async () => {
@@ -18911,6 +19396,82 @@ test('102.follow_reading_ten_pages_and_merge_failure: 十页跟读逐页完成�
       if (scenario === 'write-failed') assert.match(api.getStepText(), /合并写入失败/);
     } finally { sb.cleanup(); }
   }
+});
+
+test('112.course_scores_and_sidebar_identity: 末次成绩、缺失分数、零分与跨单元同名目录', async () => {
+  const course = 'course-v1:Test+Scoring+2026';
+  const hash = '#/' + course + '/courseware/u1/u1g101/p_1';
+  const leaves = ['u1g101', 'u1g102', 'u1g103', 'u1g104'];
+  const remote = loadContentSandbox({
+    fastTimers: true, hash,
+    fetch: async url => {
+      if (url.includes('/course/api/course/')) return new MockResponse({ units: [{ id: 'u1', name: 'Unit 1', children: [
+        { id: 'u1g10', name: 'Practice', children: leaves.map(id => ({ id, role: 'group', name: id, tab_type: 'task' })) }
+      ] }] });
+      if (url.includes('/u1g101/progress/v2/') || url.includes('/u1g104/progress/v2/')) return new MockResponse({
+        code: 0, data: {
+          flowStrategy: { record_every_submit: true, record_max_submit: false },
+          first_pass: { datetime: 300, score_pct: 0.97 },
+          state: { state: 1, pass: 1, lastSubmit: 400, score: url.includes('u1g101') ? 62 : null }
+        }
+      });
+      return new MockResponse({}, { status: 503 });
+    }
+  });
+  try {
+    const { localStore, api } = remote;
+    localStore.setItem('userId', 'stu_progress_fixture');
+    localStore.setItem('open_id', 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa');
+    const localScores = (leaf, records) => localStore.setItem(course + '-stu_progress_fixture-userstate.' + leaf,
+      JSON.stringify({ p_1: { c_1: records } }));
+    localScores(leaves[1], { 0: { isDone: true, score: 96 }, 1: { isDone: true } });
+    localScores(leaves[2], { 0: { isDone: true, score: 0 } });
+    await api.boot();
+    const data = await api.runCourseProgressScan();
+    assert.deepStrictEqual(plain(data.items.map(it => [it.done, it.score])),
+      [[true, 62], [true, null], [true, 0], [true, null]]);
+    assert.deepStrictEqual(plain(api.getPendingScannedItems(data, 90).map(it => it.leaf)), [leaves[0], leaves[2]]);
+  } finally { remote.cleanup(); }
+
+  const sb = loadContentSandbox({ fastTimers: true, hash, fetch: async url =>
+    url.includes('/progress/v2/') ? new MockResponse({ code: 0, data: { state: { state: 0, pass: 0 } } })
+      : new MockResponse({}, { status: 503 }) });
+  try {
+    const { api, h, doc } = sb;
+    const clicks = [];
+    const appendUnit = n => {
+      const heading = h('li', { class: 'menuline-item-unit' }, [h('span', { title: 'Unit ' + n, text: 'Unit ' + n })]);
+      const link = h('a', { title: 'Practice', href: 'javascript:void(0)', text: 'Practice' });
+      link.addEventListener('click', () => clicks.push(n));
+      const row = h('li', { class: 'menuline-item-group' }, [link]);
+      doc.body.appendChild(heading);
+      doc.body.appendChild(row);
+      return { heading, row };
+    };
+    const first = appendUnit(1);
+    const second = appendUnit(2);
+    await api.boot();
+    const catalog = await api.collectCourseSections(course, { forceRefresh: true });
+    api.writeCourseScanCache({ course, ts: Date.now(), items: catalog.items });
+    const allRows = api.uiBox._shadow.querySelectorAll('button').find(button => button.dataset.scanFilter === 'every');
+    allRows.click();
+    const secondRow = api.uiScanList.querySelectorAll('.uh-scan-item')[1];
+    assert.strictEqual(secondRow.disabled, false);
+    secondRow.click();
+    assert.deepStrictEqual(clicks, [2]);
+    second.row.remove();
+    second.heading.remove();
+    assert.strictEqual(api.jumpToCourseLeaf(catalog.items[1]), false);
+    assert.deepStrictEqual(clicks, [2]);
+    const cached = catalog.items.map((it, i) => ({ ...it, leaf: 'u' + (i + 1) + 'g101', locked: i === 1 }));
+    api.writeCourseScanCache({ course, ts: Date.now(), items: cached });
+    const sync = () => api.syncCourseScanIncremental({ leaves: ['u2g101'] });
+    assert.strictEqual((await sync()).items[1].locked, true, '另一单元的同名目录不能解锁本节');
+    first.heading.remove();
+    assert.strictEqual((await sync()).items[1].locked, true, '缺单元标签的同名目录不能解锁本节');
+    appendUnit(2);
+    assert.strictEqual((await sync()).items[1].locked, false, '相同单元的明确可用目录允许解锁');
+  } finally { sb.cleanup(); }
 });
 
 test('107.course_navigation_and_progress_identity: 手动切节、交错同步、同名小节及视频完成确认', async () => {
@@ -19274,7 +19835,7 @@ test('109.voice_clone_inactive_retry_and_cloud_list: 停用拦重试、临时密
   assert.strictEqual(statusRequests, 1);
 });
 
-test('104.voice_clone_quota_settings: 查询授权、型号切换、余额为零与当前空间状态', async () => {
+async function verifyVoiceCloneQuotaSettings(coursePage) {
   const baseModel = 'qwen-audio-3.1-tts-flash';
   const nextModel = 'qwen-audio-3.1-tts-plus';
   const workspaceId = 'ws-quota-alpha';
@@ -19313,8 +19874,22 @@ test('104.voice_clone_quota_settings: 查询授权、型号切换、余额为零
       listeners.get(type).push(handler);
     }
   };
-  win.top = win;
-  win.parent = win;
+  win.top = win.parent = coursePage ? coursePage.win : win;
+  if (coursePage) {
+    await coursePage.api.boot();
+    await coursePage.api.openVoiceClonePage();
+    coursePage.api.uiAiCfgFrame.contentWindow = win;
+    win.postMessage = (data, origin) => {
+      assert.strictEqual(origin, 'chrome-extension://ext-test-id');
+      for (const receive of listeners.get('message') || []) {
+        receive({ data, origin: 'https://ucontent.unipus.cn', source: coursePage.win });
+      }
+    };
+    coursePage.win.postMessage = (data, origin) => {
+      assert.strictEqual(origin, 'https://ucontent.unipus.cn');
+      coursePage.win.dispatchEvent({ type: 'message', source: win, origin: 'chrome-extension://ext-test-id', data });
+    };
+  }
   const quotaReply = (remaining, unit = 'tokens', expiresAt = '2027-01-01') => ({
     ok: true,
     quota: { remaining, total: 1000000, unit, expiresAt },
@@ -19322,7 +19897,7 @@ test('104.voice_clone_quota_settings: 查询授权、型号切换、余额为零
   });
   vm.runInNewContext(readSource('voice-clone.js'), {
     document: doc, window: win,
-    location: { search: '', hash: '' }, URLSearchParams,
+    location: { search: coursePage ? '?embedded=1' : '', hash: '' }, URLSearchParams,
     localStorage: createStorage(),
     chrome: {
       permissions: {
@@ -19372,6 +19947,38 @@ test('104.voice_clone_quota_settings: 查询授权、型号切换、余额为零
   assert.deepStrictEqual(requests[0].message, {
     type: 'GET_VOICE_CLONE_FREE_QUOTA', model: baseModel, regionId: 'cn-beijing', workspaceId
   });
+
+  if (coursePage) {
+    const toggle = () => coursePage.emitRuntimeMessage({ type: 'TOGGLE_PANEL' });
+    toggle();
+    assert.strictEqual(coursePage.api.uiBox.style.display, 'none');
+    requests[0].resolve(quotaReply(987654));
+    await settle();
+    timer.advance(120000);
+    await settle();
+    assert.strictEqual(requests.length, 1, '隐藏期间不再查询，旧结果不回显');
+    assert.doesNotMatch(status().replace(/[,，]/g, ''), /987654/);
+    toggle();
+    await settle();
+    assert.strictEqual(requests.length, 2, '重新显示后查询当前模型');
+    requests[1].resolve(quotaReply(2345));
+    await settle();
+    const buttons = () => coursePage.api.uiBox._shadow.querySelectorAll('button');
+    buttons().find(b => b.getAttribute('aria-label') === '收起面板').click();
+    timer.advance(120000);
+    await settle();
+    assert.strictEqual(requests.length, 2, '收起期间停止已排好的定时查询');
+    buttons().find(b => b.getAttribute('aria-label') === '展开面板').click();
+    await settle();
+    assert.strictEqual(requests.length, 3);
+    buttons().find(b => b.getAttribute('aria-label') === '隐藏面板').click();
+    requests[2].resolve(quotaReply(222222));
+    await settle();
+    timer.advance(120000);
+    await settle();
+    assert.strictEqual(requests.length, 3);
+    return;
+  }
 
   node('model').value = nextModel;
   node('model').dispatchEvent({ type: 'change' });
@@ -19460,6 +20067,19 @@ test('104.voice_clone_quota_settings: 查询授权、型号切换、余额为零
   timer.advance(2 * 60000);
   await settle();
   assert.strictEqual(requests.length, count, '非北京或折叠状态不应轮询余额');
+}
+
+test('104.voice_clone_quota_settings: 查询授权、型号切换、余额为零与当前空间状态', async () => {
+  await verifyVoiceCloneQuotaSettings();
+});
+
+test('104b.embedded_quota_visibility: 隐藏、收起及恢复侧栏同步额度查询', async () => {
+  const coursePage = loadContentSandbox({ fastTimers: true });
+  try {
+    await verifyVoiceCloneQuotaSettings(coursePage);
+  } finally {
+    coursePage.cleanup();
+  }
 });
 
 async function main() {

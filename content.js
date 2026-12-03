@@ -315,6 +315,11 @@
         if (aborted) throw new Error('已中止');
         return { ok: res.ok, status: res.status, data: data };
       }
+      if (typeof bodyMode === 'function') {
+        const result = await bodyMode(res, ac?.signal);
+        if (aborted) throw new Error('已中止');
+        return result;
+      }
       return res;
     } catch (e) {
       if (e && e.name === 'AbortError') {
@@ -801,12 +806,13 @@
 
   // 优先用 CDP 发真实鼠标事件（isTrusted=true），失败回退合成点击
   // 免录音模式全程走接口，不需要真实点击，跳过 CDP 以免弹出浏览器调试横幅
-  async function trustedClick(el, forceCdp) {
+  async function trustedClick(el, forceCdp, canClick) {
     if (!el) return false;
     if (aborted || (uiModal && uiModal.open) || (uiGuideModal && uiGuideModal.open)) return false;
     try { el.scrollIntoView({ block: 'center' }); } catch (e) { /* ignore */ }
     await sleep(260);
     if (aborted || (uiModal && uiModal.open) || (uiGuideModal && uiGuideModal.open)) return false;
+    if (canClick && !canClick()) return false;
     let r = null;
     try { r = el.getBoundingClientRect(); } catch (e) { r = null; }
     if (!r || r.width < 1 || r.height < 1) return false;
@@ -830,7 +836,7 @@
     }
     try {
       const ok = await cdpSend('CDP_CLICK', { x: x, y: y });
-      if (!ok) syntheticClick(el);
+      if (!ok && (!canClick || canClick())) syntheticClick(el);
       return ok;
     } finally {
       if (uiBox) {
@@ -841,12 +847,13 @@
   }
 
   // 按需启用 CDP 智能点击：先尝试普通合成点击（不挂 debugger 横幅），若 verifyFn 检测未生效再自动升级 CDP 点击
-  async function smartClick(el, verifyFn, waitMs) {
+  async function smartClick(el, verifyFn, waitMs, canClick) {
     if (!el) return false;
     if (aborted || (uiModal && uiModal.open) || (uiGuideModal && uiGuideModal.open)) return false;
     try { el.scrollIntoView({ block: 'center' }); } catch (e) { /* ignore */ }
     await sleep(220);
     if (aborted || (uiModal && uiModal.open) || (uiGuideModal && uiGuideModal.open)) return false;
+    if (canClick && !canClick()) return false;
     syntheticClick(el);
     if (typeof verifyFn === 'function') {
       const checks = Math.max(1, Math.round((waitMs || 480) / 120));
@@ -856,7 +863,7 @@
         try { if (await verifyFn()) return true; } catch (e) { /* ignore */ }
       }
       if (aborted || (uiModal && uiModal.open) || (uiGuideModal && uiGuideModal.open)) return false;
-      return trustedClick(el, true);
+      return trustedClick(el, true, canClick);
     }
     return true;
   }
@@ -2801,6 +2808,16 @@
       uiAiEntryBtn.classList.toggle('is-active', onCfg);
       uiAiEntryBtn.setAttribute('aria-pressed', onCfg ? 'true' : 'false');
     }
+  }
+
+  function syncEmbeddedSettingsVisibility() {
+    if (activeSubpage !== 'aicfg' || !uiAiCfgFrame?.contentWindow || !hasExtRuntime()) return;
+    const visible = !isPanelHiddenForIdleScan() && !uiCard?.classList.contains('collapsed');
+    try {
+      uiAiCfgFrame.contentWindow.postMessage({
+        source: 'unipus-helper-parent', type: 'UH_SETTINGS_VISIBILITY', visible
+      }, new URL(chrome.runtime.getURL('')).origin);
+    } catch (_) { /* 设置页重新加载后会再次发送就绪消息 */ }
   }
 
   function syncSubpageUI() {
@@ -6117,30 +6134,30 @@
     return [];
   }
 
-  function probeSidebarSectionLockMapFromDom() {
-    const byTitle = Object.create(null);
-    let hasAny = false;
-    const nodes = Array.prototype.slice.call(document.querySelectorAll('[class*="menuline-item-group"]'));
-    for (let i = 0; i < nodes.length; i++) {
-      const el = nodes[i];
-      if (!el || (el.closest && el.closest('#unipus-helper-root'))) continue;
-      const cls = String(el.className || '');
-      const locked = !!(
-        el.disabled ||
-        (el.getAttribute && el.getAttribute('aria-disabled') === 'true') ||
-        /menuline-item-disabled|\bdisabled\b/i.test(cls)
-      );
-      const titleEl = el.querySelector ? el.querySelector('[title]') : null;
-      const rawTitle = String((titleEl && titleEl.getAttribute && titleEl.getAttribute('title')) || el.textContent || '')
-        .replace(/\s+/g, ' ')
-        .replace(/\s*(已完成|进行中|未开始)\s*$/g, '')
-        .trim();
-      if (rawTitle) {
-        byTitle[rawTitle] = Object.prototype.hasOwnProperty.call(byTitle, rawTitle) ? null : locked;
-        hasAny = true;
-      }
+  function sidebarSectionMatcher(rows, catalog) {
+    const byTitle = new Map();
+    const identities = new Map();
+    const titleOf = it => String(it.domTitle || it.secTitle || String(it.title || '').split(' · ')[0]).replace(/\s+/g, ' ').trim();
+    for (const row of rows) {
+      const title = titleOf(row);
+      if (!byTitle.has(title)) byTitle.set(title, []);
+      byTitle.get(title).push(row);
     }
-    return { byTitle: byTitle, hasAny: hasAny };
+    for (const item of catalog || []) {
+      const title = titleOf(item);
+      if (!identities.has(title)) identities.set(title, new Set());
+      identities.get(title).add(getCourseSectionKey(item) || item.leaf);
+    }
+    return function (item) {
+      const title = titleOf(item);
+      const matches = byTitle.get(title) || [];
+      const unit = String(item.unitTitle || '').trim();
+      if (unit && matches.some(row => row.unitTitle)) {
+        const scoped = matches.filter(row => row.unitTitle === unit);
+        return scoped.length === 1 ? scoped[0] : null;
+      }
+      return matches.length === 1 && identities.get(title)?.size === 1 ? matches[0] : null;
+    };
   }
 
   function probeCourseTreeFromDom(courseOpt) {
@@ -6209,12 +6226,15 @@
       });
     }
     if (out.length > 0) return out;
+    return readSidebarSections().map(function ({ node, ...item }) { return item; });
+  }
 
-    // 兜底：Unipus 右侧目录 <li class="menuline-item menuline-item-group"> 内部 <a> 为 javascript:void(0) 不含 u\d+g\d+ 时，直接从可见目录 DOM 解析全部章节与完成/锁定状态
+  function readSidebarSections() {
+    const out = [];
     const menuItems = Array.prototype.slice.call(document.querySelectorAll('[class*="menuline-item-unit"], [class*="menuline-item-group"]'));
     let curUnitTitle = '';
     let secIdx = 0;
-    const curCtx = curCtx0 || ctx();
+    const curCtx = ctx();
     for (let m = 0; m < menuItems.length; m++) {
       const mel = menuItems[m];
       if (!mel || (mel.closest && mel.closest('#unipus-helper-root')) || !isElementNotHidden(mel)) continue;
@@ -6224,9 +6244,7 @@
         const uLbl = String((uLblEl && uLblEl.textContent) || '').replace(/\s+/g, ' ').trim();
         const uTitleEl = mel.querySelector ? mel.querySelector('[title]') : null;
         const uRaw = String((uTitleEl && uTitleEl.getAttribute && uTitleEl.getAttribute('title')) || mel.textContent || '').replace(/\s+/g, ' ').trim();
-        if (uRaw) {
-          curUnitTitle = (uLbl && uRaw.indexOf(uLbl) !== 0) ? (uLbl + ' ' + uRaw) : uRaw;
-        }
+        curUnitTitle = (uLbl && uRaw.indexOf(uLbl) !== 0) ? (uLbl + ' ' + uRaw).trim() : uRaw;
         continue;
       }
       if (!/menuline-item-group/i.test(mCls)) continue;
@@ -6247,6 +6265,7 @@
       const isActive = /(?:^|\s)menuline-item-active(?:\s|$)/i.test(mCls);
       const leafId = (isActive && curCtx && curCtx.group) ? curCtx.group : ('domsec_' + secIdx);
       out.push({
+        node: mel,
         leaf: leafId,
         path: '',
         title: cleanTitle.slice(0, 60),
@@ -6378,14 +6397,7 @@
           domLocked[domList[i].leaf.toLowerCase()] = true;
         }
       }
-      const secLock = probeSidebarSectionLockMapFromDom();
-      const sectionUnits = new Map();
-      for (const item of raw) {
-        const section = String(item.secTitle || String(item.title || '').split(' · ')[0]).replace(/\s+/g, ' ').trim();
-        const unit = String(item.unitTitle || String(item.path || '').split('/')[0]).trim();
-        if (!sectionUnits.has(section)) sectionUnits.set(section, new Set());
-        sectionUnits.get(section).add(unit);
-      }
+      const matchSection = sidebarSectionMatcher(readSidebarSections(), raw);
       for (let i = 0; i < raw.length; i++) {
         const it = raw[i];
         const lKey = String(it.leaf || '').toLowerCase();
@@ -6404,11 +6416,7 @@
             it.locked = true;
             continue;
           }
-          if (secLock.hasAny) {
-            const title = String(it.secTitle || String(it.title || '').split(' · ')[0]).replace(/\s+/g, ' ').trim();
-            const units = sectionUnits.get(title);
-            if (title && units?.size === 1 && !units.has('') && secLock.byTitle[title] === true) it.locked = true;
-          }
+          if (matchSection(it)?.locked) it.locked = true;
         }
       }
     }
@@ -6490,7 +6498,6 @@
         const score = readCourseProgressScore(v, isRatioField);
         if (score !== null) scores.push(score);
       };
-      let fromDoneSummary = false;
       const al = obj.__EXTEND_DATA__ && obj.__EXTEND_DATA__.__SUMMARY__ && obj.__EXTEND_DATA__.__SUMMARY__.answerList;
       if (al && typeof al === 'object') {
         const ak = Object.keys(al);
@@ -6521,7 +6528,6 @@
                   isFinite(Number(a.specific_scores.total)) && Number(a.specific_scores.total) <= 1));
             pushScore(a.score, hasRatioBasis);
           }
-          if (scores.length > prevLen) fromDoneSummary = true;
         }
         if (totalSlots > 0 && scores.length < totalSlots) return { done: true, score: null };
       }
@@ -6550,13 +6556,12 @@
         if (pTotalSlots > 0 && pDoneSlots < pTotalSlots) {
           return { done: false, score: null };
         }
+        if (pTotalSlots > 0 && scores.length < pTotalSlots) return { done: true, score: null };
       }
       if (!scores.length) return { done: false, score: null };
       let sum = 0;
       for (let i = 0; i < scores.length; i++) sum += scores[i];
-      const avg = sum / scores.length;
-      if (!fromDoneSummary && avg <= 0) return { done: false, score: null };
-      return { done: true, score: avg };
+      return { done: true, score: sum / scores.length };
     } catch (e) {
       return { done: false, score: null };
     }
@@ -6611,22 +6616,21 @@
         [st.max_score_pct, true], [st.maxScorePct, true], [st.max_score, false]
       ];
       const latestInputs = [
-        [st.score_pct, true], [st.scorePct, true], [st.score_avg, false],
-        [d.last_pass?.score_pct, true], [d.last_pass?.score_avg, false],
-        [d.first_pass?.score_pct, true], [d.first_pass?.score_avg, false],
-        [st.score, false]
+        [st.score_pct, true], [st.scorePct, true], [st.score_avg, false], [st.score, false],
+        [d.last_pass?.score_pct, true], [d.last_pass?.scorePct, true], [d.last_pass?.score_avg, false], [d.last_pass?.score, false]
       ];
       let score = null;
       if (!explicitLatestOnly) {
         // 默认计分规则取最高分：不能因某次新重开/空交为 0 而覆盖 record_grade 等已有高分。
-        for (const [value, ratio] of bestInputs.concat(latestInputs)) {
+        const firstInputs = [[d.first_pass?.score_pct, true], [d.first_pass?.scorePct, true], [d.first_pass?.score_avg, false], [d.first_pass?.score, false]];
+        for (const [value, ratio] of bestInputs.concat(latestInputs, firstInputs)) {
           const candidate = readCourseProgressScore(value, ratio);
           if (candidate !== null && (score === null || candidate > score)) {
             score = candidate;
           }
         }
       } else {
-        for (const [value, ratio] of latestInputs.concat(bestInputs)) {
+        for (const [value, ratio] of latestInputs) {
           const candidate = readCourseProgressScore(value, ratio);
           if (candidate !== null) {
             score = candidate;
@@ -6957,24 +6961,12 @@
       return startCourseLeafJump(item, routeInfo.page, function () { location.hash = routeInfo.hash; }, routeInfo);
     }
     // 兜底：按右侧目录小节标题匹配 <li class="menuline-item-group"> 并点击其内部 <a>（含父级穿透重试）
-    const wantSecTitle = String(item.domTitle || item.secTitle || String(item.title || '').split(' · ')[0] || '').trim();
-    if (wantSecTitle) {
-      const secNodes = Array.prototype.slice.call(document.querySelectorAll('[class*="menuline-item-group"]'));
-      for (let s = 0; s < secNodes.length; s++) {
-        const sel = secNodes[s];
-        if (!sel || (sel.closest && sel.closest('#unipus-helper-root'))) continue;
-        const sCls = String(sel.className || '');
-        if (sel.disabled || /menuline-item-disabled|\bdisabled\b/i.test(sCls)) continue;
-        const tNode = sel.querySelector ? sel.querySelector('[title]') : null;
-        const sTitle = String((tNode && tNode.getAttribute && tNode.getAttribute('title')) || sel.textContent || '')
-          .replace(/\s+/g, ' ')
-          .replace(/\s*(已完成|进行中|未开始)\s*$/g, '')
-          .trim();
-        if (sTitle && sTitle === wantSecTitle) {
-          const targetA = (sel.querySelector && sel.querySelector('a')) || sel;
-          return startCourseLeafJump(item, '', function () { clickCatalogNodeWithRetry(targetA, sel); }, routeInfo);
-        }
-      }
+    const rows = readSidebarSections();
+    const catalog = readCourseScanCache(item.course)?.items || rows;
+    const target = sidebarSectionMatcher(rows, catalog)(item);
+    if (target && !target.locked) {
+      const link = target.node.querySelector('a') || target.node;
+      return startCourseLeafJump(item, '', function () { clickCatalogNodeWithRetry(link, target.node); }, routeInfo);
     }
     toast('未找到该小节目录链接，请先展开左侧/右侧课程目录后重试', true);
     return false;
@@ -7105,10 +7097,9 @@
         domLeafLocked[String(dt.leaf).toLowerCase()] = !!dt.locked;
       }
     }
-    const secLock = typeof probeSidebarSectionLockMapFromDom === 'function'
-      ? probeSidebarSectionLockMapFromDom()
-      : { byTitle: Object.create(null), hasAny: false };
-    return { domLeafLocked: domLeafLocked, secLock: secLock };
+    const rows = readSidebarSections();
+    const catalog = readCourseScanCache(courseOpt)?.items || rows;
+    return { domLeafLocked: domLeafLocked, matchSection: sidebarSectionMatcher(rows, catalog) };
   }
 
   function isCandidateUnlockedInDom(it, domMaps) {
@@ -7117,27 +7108,7 @@
     if (Object.prototype.hasOwnProperty.call(domMaps.domLeafLocked, lk)) {
       return domMaps.domLeafLocked[lk] === false;
     }
-    const secLock = domMaps.secLock;
-    if (secLock && secLock.hasAny) {
-      const rawTitle = String(it.title || '');
-      const candidates = [];
-      if (it.secTitle) candidates.push(it.secTitle);
-      if (it.domTitle) candidates.push(it.domTitle);
-      if (rawTitle) {
-        candidates.push(rawTitle.split(' · ')[0]);
-        candidates.push(rawTitle.split(' · ').slice(-1)[0]);
-      }
-      let hasUnlocked = false;
-      let hasLocked = false;
-      for (let i = 0; i < candidates.length; i++) {
-        const t = String(candidates[i] || '').replace(/\s+/g, ' ').trim();
-        if (!t || !Object.prototype.hasOwnProperty.call(secLock.byTitle, t)) continue;
-        if (secLock.byTitle[t] === true) hasLocked = true;
-        else if (secLock.byTitle[t] === false) hasUnlocked = true;
-      }
-      if (hasUnlocked && !hasLocked) return true;
-    }
-    return false;
+    return domMaps.matchSection(it)?.locked === false;
   }
 
   async function probeAndUnlockLeafItems(courseId, lockedCandidates, isValidFn, prefetchedResMap) {
@@ -7953,6 +7924,8 @@
         if (uLbl) visUnitSet.add(uLbl);
       }
       const showUnitHeaders = visUnitSet.size > 1 || courseScanFilter === 'locked' || courseScanFilter === 'all' || courseScanFilter === 'every';
+      const matchDomRow = visible.some(it => /^domsec_/i.test(it.leaf))
+        ? sidebarSectionMatcher(readSidebarSections(), data.items) : null;
       let lastUnitLabel = '';
 
       for (let i = 0; i < visible.length; i++) {
@@ -7971,10 +7944,11 @@
         const rowBtn = document.createElement('button');
         rowBtn.type = 'button';
         rowBtn.className = 'uh-scan-item is-' + st + (isCur ? ' is-cur' : '');
-        rowBtn.disabled = !!it.locked || !!runLocked || /^domsec_/i.test(it.leaf);
+        const unverifiedLink = /^domsec_/i.test(it.leaf) && matchDomRow(it)?.locked !== false;
+        rowBtn.disabled = !!it.locked || !!runLocked || unverifiedLink;
         const isStale = !!(it.staleUnverified && st !== 'locked' && st !== 'non_scoring' && st !== 'unknown');
         if (it.locked) rowBtn.title = '平台尚未解锁该小节';
-        else if (/^domsec_/i.test(it.leaf)) rowBtn.title = '目录未提供可核对的练习链接';
+        else if (unverifiedLink) rowBtn.title = '目录未提供可核对的练习链接';
         else {
           const verifiedHint = it.lastVerifiedAt ? (' · 上次核实 ' + formatClockTimeHhMmSs(it.lastVerifiedAt)) : '';
           const staleHint = isStale ? '（上次记录 · 待核实）' : '';
@@ -8780,7 +8754,7 @@
     const rawText = String((res && res.rawText) || '');
     const actions = st && Array.isArray(st.actions) ? st.actions : [];
     const unsolvableReason = st && typeof st.unsolvableReason === 'string' ? st.unsolvableReason.trim() : '';
-    if (unsolvableReason && !actions.length) {
+    if (unsolvableReason) {
       const warnCard = document.createElement('div');
       warnCard.className = 'uh-ai-item-card';
       const head = document.createElement('div');
@@ -9203,6 +9177,10 @@
       const s = String(msg || '').trim();
       if (s && reasons.indexOf(s) < 0) reasons.push(s);
     };
+    const unsolvableReason = res?.structured?.unsolvableReason;
+    if (typeof unsolvableReason === 'string' && unsolvableReason.trim()) {
+      pushReason('AI 判定存在无法自动作答项：' + unsolvableReason.trim());
+    }
     const issues = (res && Array.isArray(res.completenessIssues)) ? res.completenessIssues : [];
     const hasTruncIssue = issues.some(function (s) { return /截断/.test(String(s || '')); });
     if (res && res.truncated === true && !hasTruncIssue) {
@@ -9305,6 +9283,8 @@
       return null;
     }
     const secKey = curSecKey();
+    const accountSig = opts?.accountSig ?? getActiveChatAccountSig();
+    if (accountSig !== getActiveChatAccountSig()) return null;
     if (!secKey || !isAiPageKind(pageKind) || isCourseLeafJumpWaiting()) return null;
     const fromMainBtn = !!(opts && opts.fromMainBtn);
     // 智能模式：smart 按页面真实状态自动落位（ref/fill/submit）；auto 为全托管；显式传入的 autoAction 优先
@@ -9321,6 +9301,7 @@
 
     if (!aiConfigState.loaded && aiCfgFetchPromise) {
       try { await aiCfgFetchPromise; } catch (e) { /* ignore */ }
+      if (accountSig !== getActiveChatAccountSig()) return null;
       if (aborted || preparationEpoch !== aiPreparationEpoch || curSecKey() !== secKey) {
         if (aborted) setStep('已中止', null);
         return null;
@@ -9365,6 +9346,7 @@
       payload = extractPageForAi(pageKind);
     }
 
+    if (accountSig !== getActiveChatAccountSig()) return null;
     if (aborted || preparationEpoch !== aiPreparationEpoch || curSecKey() !== secKey) {
       if (aborted) setStep('已中止', null);
       return null;
@@ -9421,6 +9403,7 @@
     if (typeof enrichAiPayloadMedia === 'function') {
       if (!aiBusy && (!runLocked || fromMainBtn)) setStep('正在准备题面材料…', 12);
       await enrichAiPayloadMedia(pageKind, payload);
+      if (accountSig !== getActiveChatAccountSig()) return null;
       if (aborted || preparationEpoch !== aiPreparationEpoch || curSecKey() !== secKey) {
         if (aborted) setStep('已中止', null);
         return null;
@@ -9749,13 +9732,14 @@
           if (fromMainBtn) {
             const applyOk = await applyAiResultToPage(pageKind, res, autoAction === 'submit' || autoAction === 'auto', {
               fromLockedFlow: true,
+              accountSig,
               allowLowScoreRedo: !!(opts && opts.allowLowScoreRedo)
             });
             logEvent(formatApplyDoneLog(applyOk), applyOk ? 'ok' : 'warn');
             if (!applyOk) return null;
           } else {
             try {
-              const applyOk = await applyAiResultToPage(pageKind, res, autoAction === 'submit' || autoAction === 'auto', { fromLockedFlow: true });
+              const applyOk = await applyAiResultToPage(pageKind, res, autoAction === 'submit' || autoAction === 'auto', { fromLockedFlow: true, accountSig });
               logEvent(formatApplyDoneLog(applyOk), applyOk ? 'ok' : 'warn');
             } catch (err) {
               if (!err || err.message !== '已中止') {
@@ -10993,7 +10977,7 @@
     return { jumped: false, locked: lastNavStopWasLocked, siblingHint: siblingHint };
   }
 
-  function clickNavElWithRetry(targetEl, fallbackElsOpt, clickElOpt) {
+  function clickNavElWithRetry(targetEl, fallbackElsOpt, clickElOpt, canClick) {
     if (!targetEl) return false;
     const prevSec = curSecKey();
     const prevHash = location.hash;
@@ -11012,9 +10996,11 @@
       }
     };
     try { if (typeof targetEl.scrollIntoView === 'function') targetEl.scrollIntoView({ block: 'nearest' }); } catch (e) { /* ignore */ }
+    if (canClick && !canClick()) return false;
     const clickEl = clickElOpt || targetEl;
     fireClick(clickEl);
     setTimeout(function () {
+      if (canClick && !canClick()) return;
       const nowStep = readPageStepInfo() || '';
       const nowFp = typeof getContinuousDomFingerprint === 'function' ? getContinuousDomFingerprint() : '';
       if (curSecKey() !== prevSec || location.hash !== prevHash || nowStep !== prevStep || nowFp !== prevFp || isSubTabActive(targetEl)) return;
@@ -11162,6 +11148,8 @@
 
   function goNextQuestionOrSection(opts) {
     if (isCourseLeafJumpWaiting()) return false;
+    const canContinue = opts?.canContinue;
+    if (canContinue && !canContinue()) return false;
     // 1. 复习态下整组多页已提交，直接跳过同题翻页并进入同节下一练习/下一小节
     const p = detectPageProfile();
     const wrap = p.pageKind === 'speaking_open'
@@ -11178,7 +11166,7 @@
         const hasRoutePageParam = /\/p_\d+(?=($|\?))/.test(String(location.hash || ''));
         if (nextBtn) {
           if (isInteractivePagedNavControl(nextBtn) || hasRoutePageParam) {
-            clickNavElWithRetry(nextBtn);
+            if (!clickNavElWithRetry(nextBtn, null, null, canContinue)) return false;
             toast('已自动翻到下一页：' + (Number(pm[1]) + 1) + '/' + pm[2], true);
             return true;
           }
@@ -11203,7 +11191,7 @@
       const nextBtnTxt = nextBtn ? String(nextBtn.textContent || '').trim() : '';
       if (nextBtn && !/下一节/.test(nextBtnTxt)) {
         if (isInteractivePagedNavControl(nextBtn)) {
-          clickNavElWithRetry(nextBtn);
+          if (!clickNavElWithRetry(nextBtn, null, null, canContinue)) return false;
           toast('已自动翻到下一题', true);
           return true;
         }
@@ -11661,8 +11649,9 @@
     return true;
   }
 
-  async function maybeAutoNextAfterSubmit() {
+  async function maybeAutoNextAfterSubmit(canContinue) {
     if (!isEffectiveAutoNext() || aborted) return false;
+    if (canContinue && !canContinue()) return stopSubmitFlowAndReport('作答状态已变化，已暂停自动翻页');
     const prevSec = curSecKey();
     const prevFp = getContinuousDomFingerprint();
     const prevVisitKey = buildContinuousVisitKey(prevSec);
@@ -11675,12 +11664,15 @@
     setStep('已提交 · 正在自动跳转下一题…', 100);
     await sleep(1200);
     if (aborted || !isEffectiveAutoNext()) return false;
+    if (canContinue && !canContinue()) return stopSubmitFlowAndReport('作答状态已变化，已暂停自动翻页');
     activeRunSecKey = '';
-    let jumped = goNextQuestionOrSection({ auto: true, deferLockToast: true });
+    let jumped = goNextQuestionOrSection({ auto: true, deferLockToast: true, canContinue });
+    if (!jumped && canContinue && !canContinue()) return stopSubmitFlowAndReport('作答状态已变化，已暂停自动翻页');
     let siblingStopHint = '';
     if (!jumped) {
       const asyncRes = await tryRefreshProgressAndJumpNextSection({ afterSubmit: true, silentToast: true });
       if (aborted || !isEffectiveAutoNext()) return false;
+      if (canContinue && !canContinue()) return stopSubmitFlowAndReport('作答状态已变化，已暂停自动翻页');
       jumped = !!asyncRes.jumped;
       siblingStopHint = asyncRes.siblingHint || '';
     }
@@ -14015,6 +14007,7 @@
 
     function setCollapsed(collapsed) {
       card.classList.toggle('collapsed', !!collapsed);
+      syncEmbeddedSettingsVisibility();
       applyDockState();
     }
     minBtn.addEventListener('click', function (e) {
@@ -14032,6 +14025,7 @@
       closeOpenModalsForHide();
       stopPreviewAudio();
       host.style.display = 'none';
+      syncEmbeddedSettingsVisibility();
       if (violetPetCtrl) violetPetCtrl.setVisible(false);
     });
 
@@ -16677,6 +16671,7 @@
           const backLabel = returnedTo === 'chat' ? '已返回 AI 问答' : '已返回主面板';
           toast('AI 配置已保存' + (savedModel ? ('（' + savedModel + '）') : '') + '，' + backLabel, true);
         } else if (ev.data.type === 'UH_VOICE_CLONE_READY') {
+          syncEmbeddedSettingsVisibility();
           if (typeof ev.data.open === 'boolean' && !pendingAiCfgSection) {
             activeAiCfgSection = ev.data.open ? 'voice-clone' : '';
           }
@@ -16751,7 +16746,7 @@
       '    <li><b>别全刷满分</b>：每题长期都是 98–100 分不够自然，平时可以适当换换音色和语速。</li>',
       '    <li><b>老师能听回放录音</b>：不要对没做过的新小节直接用「直接写分」，因为它不会生成人声，老师抽查听录音会<span class="uh-risk">直接穿帮</span>。</li>',
       '    <li><b>视频课程与自动跳过风险</b>：视频课程默认提供「正常看 / 直接拖到底 / 跳过视频」三选一（连做默认停下交由你自选）；部分课程可能后台记录真实观看时长，请按课程要求谨慎选择。</li>',
-      '    <li><b>AI 智能解析、全托管与视觉截图提醒</b>：AI 回答、通用新题型自适应填入（含按需截取当前题面用于视觉模型辅助，不支持视觉的模型自动降级纯文本）与「全托管」自动提交均仅供参考，重要测验请务必关闭全托管并人工复核；自定义接口的 API Key 仅存本机浏览器扩展隔离存储，请求仅发往你自行配置的接口地址。</li>',
+      '    <li><b>AI 智能解析、全托管与视觉截图提醒</b>：AI 回答、通用题型自动填入和全托管自动提交均仅供参考。视觉辅助仅采集题区子树和覆盖作答控件的最小题区截图，截图为空时也会释放调试器。模型明确不支持多模态且开启自动降级时，才切换到纯文本。缺少关键听力材料、题图待核对、选项冲突或保存失败时会暂停。重要测验请关闭全托管并人工复核。自定义接口的 API Key 保存在本机扩展隔离存储中，仅用于向已配置的接口发送请求。</li>',
       '  </ol>',
       '</section>'
     ].join('');
@@ -16862,7 +16857,7 @@
       '  <div class="uh-modal-sec-title">三步就能用</div>',
       '  <div class="uh-steps-list">',
       '    <div class="uh-step-item"><span class="uh-step-num">1</span><div class="uh-step-txt">打开课程页面（416px 舒展侧栏默认 <b>基础模式</b> 专心口语跟读；<b>学习目标</b>自动消化跳过，<b>视频课程</b>提供「正常看 / 直接拖到底 / 跳过视频」三选一；点顶部 <b>基础模式 ⇄ AI 模式</b> 切换后自动隐藏基础 4 格，并在主面板常驻<b>「智能模式 / 全托管」</b>独立双按钮）。</div></div>',
-      '    <div class="uh-step-item"><span class="uh-step-num">2</span><div class="uh-step-txt">口语跟读直接用默认的 <b>智能 · 推荐</b>（有完整示范原音自动抓原音，无原音或挖空自动免录音；可在底部「参数」开启 <b>拟人节奏</b> 或「连做遇视频自动拖到底」）；AI 模式点「AI 配置」选服务商并填 API Key（DeepSeek 选 <code>deepseek-flash</code> 支持原生看图，且可在问答页一键开大肥鱼模式），系统按页面状态智能决定参考/填入/提交，亦可按需开启「全托管」。</div></div>',
+      '    <div class="uh-step-item"><span class="uh-step-num">2</span><div class="uh-step-txt">口语跟读使用默认的 <b>智能 · 推荐</b>，启用百炼克隆音色后优先用该音色合成。可在底部「参数」开启 <b>拟人节奏</b> 或「连做遇视频自动拖到底」。AI 模式点「AI 配置」选服务商并填 API Key（DeepSeek 选 <code>deepseek-flash</code> 支持原生看图，且可在问答页一键开大肥鱼模式），系统按页面状态决定参考、填入或提交，也可按需开启「全托管」。</div></div>',
       '    <div class="uh-step-item"><span class="uh-step-num">3</span><div class="uh-step-txt">点主按钮等待自动完成（可勾选「自动跳下一题/节」，提交后按<b>网络回执 + 页面 DOM 状态双证据</b>核验，配合「进度」实时扫描与切节即时解锁），跟读提交后点每题右侧蓝色小喇叭即可听回放；顶部舞台居中常驻<b>薇尔莉特伴读挂件</b>，支持拖拽左右行走。</div></div>',
       '  </div>',
       '</section>',
@@ -16874,7 +16869,7 @@
       '        <strong class="uh-mode-name">智能 · 推荐</strong>',
       '        <span class="uh-mode-tag">自动切换</span>',
       '      </div>',
-      '      <p class="uh-mode-desc">自动按当前小节情况选择：全完整句且自带原音自动走「抓原音」，无原音或含挖空自动走「免录音」，绝不自动切直接写分。</p>',
+      '      <p class="uh-mode-desc">启用百炼克隆音色时优先用该音色合成。使用免费音色时，完整句且有示范原音走「抓原音」，无原音或含挖空走「免录音」。「直接写分」仅可手动选择。</p>',
       '    </article>',
       '    <article class="uh-mode-card">',
       '      <div class="uh-mode-card-head">',
@@ -16903,17 +16898,18 @@
       '  <div class="uh-modal-sec-title">实用小提示</div>',
       '  <ul class="uh-tips-list">',
       '    <li><b>v3.6.0 utalk 专项全量强化</b>：新增无原文听力自动静音抓音与自备 API Key 的免费/复用 STT 转写闭环（缓存最近 60 条）、无文字配图题自动视觉看图放行、客观多选题原生多字母解析与增删勾选、选词填空同页音图上下文、通用题型 5 轮 ReAct / 长容器双图与低分视觉纠偏，以及自由口语看图听音复述与低分易读词汇重写兜底。</li>',
+      '    <li>打开「AI 配置」的<b>声音克隆</b>，可用本人或已获授权的录音创建百炼音色并启用为口语音色。百炼合成按用量计费。Windows 版 Edge 可选装额度助手，在此查看北京业务空间所选模型的免费余额。<b>AI 全托管</b>下，跟读和自由口语按设置重评，重试用完后提交每题最高分及对应录音。</li>',
       '    <li><b>v3.5.12 低分门禁加固与全 14 英语地区 47 音色</b>：口语评测重评达上限后若整节均分仍低于设定阈值，写入页面作答但暂停提交并中止连做（点击低分方格单题重测高分后会即时写回待交状态；单题低但均分达标正常提交），同步修复小数分四舍五入漏判、低于阈值缓存复用、AI 客观题延迟出分与重做同分漏检，并补全 Edge TTS 全 14 个英语地区共 47 种音色（重评全部保持同国家换音色）。</li>',
       '    <li><b>v3.5.11 红绿纠偏防重复、去浮动与自由口语直接写分</b>：客观选择与选词填空低分重做前自动提取复习页标绿正解与标红错项（全正解免调 AI 直接重交拿 100 分，无红绿仅总分时禁止原样重复；接入多模态模型时在点「再做一次」前自动抓拍复习页判分截图辅助看图纠错，纯文本或不支持视觉模型自动跳过/降级）；基础模式「直接写分」取消 ±2 浮动并固定按目标分写入，同时新增支持「自由口语问答（<code>speaking_open</code>）」。</li>',
       '    <li><b>v3.5.10 进度漏项与交卷容错修复</b>：从未点开的新小节（服务端返回 <code>state: null</code>）正确识别为「未做」并纳入待做与连做队列；后台增量同步遇到未做小节时清除旧缓存残留 <code>0</code> 分；已做完课节在页面含直指 <code>/p_1</code> 链接时仍优先经 <code>__main</code> 打开历史最高分复习页；二次「确定」交卷确认框不再误把网络报错框的「确定」识别为自身，且确认框消失后自动解除状态锁；无提交按钮的即时保存题型完成后自动刷新本节与后续节解锁进度；过滤输入框键入与悬停/点击过渡类名变更以减少 AI 模式无谓重扫。</li>',
-      '    <li><b>v3.5.9 最高分识别与复习入口修正</b>：课程进度扫描按平台计分策略优先读取 <code>record_grade</code> / <code>first_pass</code> 等历史最高分，避免某次重做或未交卷 `0` 分盖掉高分；区分仅点开未交卷（<code>pass=0</code> 无交卷时间戳）与真实 0 分；已做常规课节优先经 <code>__main</code> 跳往带分数的复习页。</li>',
+      '    <li><b>v3.5.9 最高分识别与复习入口修正</b>：课程进度扫描按平台计分策略优先读取 <code>record_grade</code> / <code>first_pass</code> 等历史最高分，避免某次重做或未交卷 <code>0</code> 分盖掉高分；区分仅点开未交卷（<code>pass=0</code> 无交卷时间戳）与真实 0 分；已做常规课节优先经 <code>__main</code> 跳往带分数的复习页。</li>',
       '    <li><b>v3.5.8 进度跳转首次点击加固</b>：进度列表在按下至松开点击期间暂缓整表重建，避免异步扫描刷新吞掉首次点击；目录节点点击未切路由时自动回退直设入口哈希，并支持同路由跨「学习目标 / 练习 N」页签单次切回。</li>',
       '    <li><b>v3.5.7 跳转与短时限优化</b>：进度跳转遇平台重定向或迟到渲染时自动解除加载锁并保持旧题面拦截；自由口语示范稿超出本页录音限时自动顶部警告；过滤音视频进度条等纯非显隐样式变化以降低监听开销。</li>',
       '    <li><b>v3.5.6 材料核对</b>：优先识别包含题目和作答区的容器，不把右侧课程目录封面当成题图；真实无说明图片仍需人工核对。</li>',
       '    <li><b>v3.5.5 提交核对</b>：提交后的「确定」只点击一次；最终提交回执核验同一请求的发起与完成，排除点击前已发出的迟到回执；本次分数与历史最高分独立解析，历史分变化不确认提交或复习态，真实 0 分有效。</li>',
       '    <li><b>v3.5.3 核心修复摘要</b>：重构 <code>MAIN_WORLD_FIND_SUBMITV3</code> 为「局部容器严格向下直达 + 大预算兜底广搜」两阶段精确查找，并在双 React 15 <code>setState</code> 因丢失 <code>updater</code> 静默失效时直接回填 <code>SubmitV3</code> 状态字段与脱敏诊断日志；放宽报错弹窗内确认钮视口底边裁剪并在调试器受占或合成点击未消窗时补发原生 <code>.click()</code>，彻底解决 <code>糟糕，网络不太好&gt;_&lt;</code> 自愈失效与弹窗残留问题。</li>',
       '    <li><b>v3.5.2 核心加固摘要</b>：提交确认改为操作前后快照比对（仅认写方法提交回执、旧分数/旧复习态不确认本次提交、无提交页按新写入草稿数校验且明确保存失败时即使多页也停待核对）；AI 请求冻结发起时身份快照（小节/分页控件页码/题面指纹）统一去重、回写原题缓存与返回校验，同页题面变化主动刷新结果卡；选项展示复用后台统一映射并显式拦截字母与文本矛盾（如 <code>A. Green</code> vs <code>A. Blue</code>）；截图自动挑选覆盖控件的最小题区容器且空截图可靠释放 <code>CDP_DETACH</code>；课程进度逐节记录 <code>lastVerifiedAt</code>，查询失败或响应缺分保留旧分并标「上次记录 · 待核实」；新增全模式双层低分重做与 1–3 次上限保护（达上限暂停不误跳）、自由口语动态短稿控字（单问句 18–28 词 / 话题卡 35–50 词）、选词填空 <code>InputTd</code> 选项标识自适应填入与口语跟读红字粘连自愈。</li>',
-      '    <li><b>基础 ⇄ AI 模式与通用题型进阶引擎</b>：切入 <b>AI 模式</b> 后顶部自动隐藏基础 4 格，并在全页面常驻「智能模式 / 全托管」双按钮（AI 问答入口保留在状态条与 AI 卡片顶栏）；题型覆盖<b>自由口语问答、客观单选（保留完整题干与阅读/听力/图片材料提取）、React-Select 下拉选择（按序绑定候选指纹缓存，结果卡同时展示字母与原文）、选词填空、主观简答</b>，并升级<b>通用题型进阶引擎</b>（可见题面文本树 + 浏览器无障碍树穿透 + 视觉 Set-of-Mark 截图与裁剪异常/不支持视觉自动安全降级 + 可信 CDP 原子操作 + 最多 3 轮动态重扫修正）。新增<b>逐题完整性校验与待核对拦截</b>（缺题、越界或选项不匹配自动暂停填入并提示）以及<b>提交回执网络 + DOM 双证据校验</b>，避免误判已交。</li>',
+      '    <li><b>基础 ⇄ AI 模式与通用题型进阶引擎</b>：切入 <b>AI 模式</b> 后顶部自动隐藏基础 4 格，并在全页面常驻「智能模式 / 全托管」双按钮（AI 问答入口保留在状态条与 AI 卡片顶栏）；题型覆盖<b>自由口语问答、客观单选（保留完整题干与阅读/听力/图片材料提取）、React-Select 下拉选择（按序绑定候选指纹缓存，结果卡同时展示字母与原文）、选词填空、主观简答</b>，并升级<b>通用题型进阶引擎</b>（可见题面文本树 + 浏览器无障碍树穿透 + 视觉 Set-of-Mark 截图与裁剪异常/不支持视觉自动安全降级 + 可信 CDP 原子操作 + 最多 5 轮动态重扫修正）。新增<b>逐题完整性校验与待核对拦截</b>（缺题、越界或选项不匹配自动暂停填入并提示）以及<b>提交回执网络 + DOM 双证据校验</b>，避免误判已交。</li>',
       '    <li><b>全模式连做规则与复合多页无提交按钮适配</b>：「连做（自动跳下一题/节）」对<b>基础模式 4 档</b>与 <b>AI 模式（智能模式 / 全托管）</b>均生效：学习目标与纯展示页自动跳过；视频课程在基础模式与 AI 智能模式下默认停下供自选（可在「参数」开启自动拖到底），在 AI 全托管模式下自动拖到底继续；复合多页无提交按钮主观题（如 <code>1/2</code> 分屏简答题）写入后自动触发失焦保存并定位外层翻页钮翻至下一页，手动点结果卡「仅填入本页」仅填不交不跳页（所有提交与连做统一走底部主按钮），遇待核对项或达安全上限自动暂停。</li>',
       '    <li><b>DeepSeek 智能识别、对话模式选择与永久归档防删反弹</b>：AI 问答页输入区底部提供「助教模式 / 大肥鱼模式 ▾」下拉菜单，可在标准英语助教与 DeepSeek 专属「大肥鱼模式」（仅发纯净 12 行人设、与助教提示词彻底隔离且按模式隔离历史上下文）之间自由切换（非 DeepSeek 时自动保留助教模式）；运行日志（最多 2000 条）与 AI 对话（最多 1000 条）均采用<b>扩展隔离 Cache API 永久归档 + localStorage 热镜像</b>，支持多标签增量合并去重，关浏览器或清网页缓存均不丢失，且在手动「清空 / 清理数据」时先核验磁盘缓存已彻底删除再清内存，避免删除失败重启后旧记录复活。</li>',
       '    <li><b>学习目标、视频课程与弹窗自动适配</b>：自动安静关闭「本单元学习时间 / 是否必修」弹窗；「学习目标」页自动消化跳过；「视频课程」页提供「正常看 / 直接拖到底 / 跳过视频」三选一按钮，并在「参数」提供「连做遇视频自动拖到底」开关（默认关闭）。</li>',
@@ -17559,6 +17555,12 @@
   }
 
   const ALLOWED_AUDIO_HOSTS = ['unipus.cn', 'qiniup.com', 'qiniucdn.com', 'clouddn.com', 'qnssl.com', 'qbox.me'];
+  const MAX_ORIGINAL_AUDIO_BYTES = 25 * 1024 * 1024;
+  const MAX_ORIGINAL_AUDIO_SECONDS = 300;
+  const ORIGINAL_AUDIO_TERMINAL_ERRORS = new Set([
+    'blocked-host', 'forbidden-sender', 'audio-redirect', 'invalid-audio', 'audio-too-large',
+    'invalid-audio-request', 'duplicate-audio-request'
+  ]);
 
   function isAllowedAudioUrl(rawUrl) {
     try {
@@ -17575,8 +17577,74 @@
     }
   }
 
+  function detectOriginalAudioType(bytes) {
+    const matches = (signature, offset = 0) => Array.from(signature).every((ch, i) => bytes[offset + i] === ch.charCodeAt(0));
+    if ((matches('RIFF') || matches('RF64')) && matches('WAVE', 8)) return { mime: 'audio/wav', ext: '.wav' };
+    if (matches('OggS')) return { mime: 'audio/ogg', ext: '.ogg' };
+    if (matches('fLaC')) return { mime: 'audio/flac', ext: '.flac' };
+    if (matches('ftyp', 4)) return { mime: 'audio/mp4', ext: '.m4a' };
+    if (bytes[0] === 0x1a && bytes[1] === 0x45 && bytes[2] === 0xdf && bytes[3] === 0xa3) {
+      return { mime: 'audio/webm', ext: '.webm' };
+    }
+    if (bytes.length >= 7 && bytes[0] === 0xff && (bytes[1] & 0xf6) === 0xf0) {
+      return { mime: 'audio/aac', ext: '.aac' };
+    }
+    if (matches('ID3') || (bytes.length >= 4 && bytes[0] === 0xff && (bytes[1] & 0xe0) === 0xe0 &&
+        (bytes[1] & 0x18) !== 0x08 && (bytes[1] & 0x06) !== 0 && (bytes[2] & 0xf0) !== 0xf0 && (bytes[2] & 0x0c) !== 0x0c)) {
+      return { mime: 'audio/mpeg', ext: '.mp3' };
+    }
+    return null;
+  }
+
+  async function readOriginalAudioResponse(response, signal) {
+    function rejectBody(err) {
+      try { Promise.resolve(response.body?.cancel?.()).catch(function () {}); } catch (e) { /* ignore */ }
+      return { ok: false, err };
+    }
+    if (response.redirected || response.type === 'opaqueredirect' || (response.status >= 300 && response.status < 400)) {
+      return rejectBody('audio-redirect');
+    }
+    if (response.url && !isAllowedAudioUrl(response.url)) return rejectBody('blocked-host');
+    if (!response.ok) return rejectBody('http-' + response.status);
+    const mime = String(response.headers?.get('content-type') || '').split(';')[0].trim().toLowerCase();
+    if (mime && !mime.startsWith('audio/') && ![
+      'application/octet-stream', 'binary/octet-stream', 'application/ogg',
+      'application/mp4', 'video/ogg', 'video/mp4', 'video/webm'
+    ].includes(mime)) return rejectBody('invalid-audio');
+    if (Number(response.headers?.get('content-length')) > MAX_ORIGINAL_AUDIO_BYTES) return rejectBody('audio-too-large');
+    const reader = response.body?.getReader?.();
+    if (!reader) return rejectBody('invalid-audio');
+    const chunks = [];
+    let total = 0;
+    let finished = false;
+    try {
+      while (!signal?.aborted) {
+        const { done, value } = await reader.read();
+        if (signal?.aborted) break;
+        if (done) {
+          finished = true;
+          const bytes = new Uint8Array(total);
+          let offset = 0;
+          for (const chunk of chunks) { bytes.set(chunk, offset); offset += chunk.byteLength; }
+          return detectOriginalAudioType(bytes) ? { ok: true, bytes } : { ok: false, err: 'invalid-audio' };
+        }
+        total += value.byteLength;
+        if (total > MAX_ORIGINAL_AUDIO_BYTES) return { ok: false, err: 'audio-too-large' };
+        chunks.push(value);
+      }
+      return { ok: false, err: 'timeout' };
+    } finally {
+      if (!finished) {
+        try { Promise.resolve(reader.cancel()).catch(function () {}); } catch (e) { /* ignore */ }
+      }
+      reader.releaseLock();
+    }
+  }
+
   async function getAudioB64(url) {
     if (aborted) throw new Error('已中止');
+    if (!isAllowedAudioUrl(url)) throw new Error('blocked-host');
+    const audioUrl = new URL(url, location.href).href;
     const errs = [];
     let bgErr = '';
     try {
@@ -17587,11 +17655,18 @@
         }
         let settled = false;
         let timer = null;
+        const reqId = nextAiReqId('original_audio');
+        const cancelBackgroundDownload = function () {
+          try {
+            chrome.runtime.sendMessage({ type: 'GET_AUDIO_ABORT', reqId }, function () { void chrome.runtime.lastError; });
+          } catch (e) { /* 扩展已重载 */ }
+        };
         const abortHook = function () {
           if (settled) return;
           settled = true;
           if (timer) clearTimeout(timer);
           activeAbortFns.delete(abortHook);
+          cancelBackgroundDownload();
           reject(new Error('已中止'));
         };
         activeAbortFns.add(abortHook);
@@ -17599,10 +17674,11 @@
           if (settled) return;
           settled = true;
           activeAbortFns.delete(abortHook);
+          cancelBackgroundDownload();
           resolve({ ok: false, err: 'bg-timeout' });
         }, 32000);
         try {
-          chrome.runtime.sendMessage({ type: 'GET_AUDIO', url: url, referer: location.href }, function (resp) {
+          chrome.runtime.sendMessage({ type: 'GET_AUDIO', url: audioUrl, reqId }, function (resp) {
             const lastErr = chrome.runtime && chrome.runtime.lastError;
             if (settled) return;
             settled = true;
@@ -17634,33 +17710,29 @@
       if (aborted || (e && e.message === '已中止')) throw new Error('已中止');
       errs.push('bg-msg:' + (e && e.message ? e.message : e));
     }
-    if (bgErr === 'blocked-host' || bgErr === 'forbidden-sender') {
-      throw new Error(errs.join(' / '));
-    }
-    if (!isAllowedAudioUrl(url)) {
-      errs.push('blocked-host');
-      throw new Error(errs.join(' / '));
-    }
+    if (bgErr === 'audio-aborted') throw new Error('已中止');
+    if (ORIGINAL_AUDIO_TERMINAL_ERRORS.has(bgErr)) throw new Error(errs.join(' / '));
     if (aborted) throw new Error('已中止');
-    const pageTries = [{ credentials: 'include' }, { credentials: 'omit' }];
-    for (let i = 0; i < pageTries.length; i++) {
+    for (const credentials of ['include', 'omit']) {
       if (aborted) throw new Error('已中止');
+      let result;
       try {
-        const r = await fetchWithTimeout(url, pageTries[i], 15000, 'arrayBuffer');
-        if (r.ok) {
-          const buf = new Uint8Array(r.data);
-          let s = '';
-          const chunk = 0x8000;
-          for (let k = 0; k < buf.length; k += chunk) {
-            s += String.fromCharCode.apply(null, buf.subarray(k, k + chunk));
-          }
-          return btoa(s);
-        }
-        errs.push('page-http:' + r.status);
+        result = await fetchWithTimeout(audioUrl, { credentials, redirect: 'manual' }, 15000, readOriginalAudioResponse);
       } catch (e) {
         if (aborted) throw new Error('已中止');
         errs.push('page:' + (e && e.message ? e.message : e));
+        continue;
       }
+      if (result.ok) {
+        let binary = '';
+        const chunk = 0x8000;
+        for (let k = 0; k < result.bytes.length; k += chunk) {
+          binary += String.fromCharCode.apply(null, result.bytes.subarray(k, k + chunk));
+        }
+        return btoa(binary);
+      }
+      errs.push('page:' + result.err);
+      if (ORIGINAL_AUDIO_TERMINAL_ERRORS.has(result.err)) break;
     }
     throw new Error(errs.join(' / ') || 'empty');
   }
@@ -17672,7 +17744,16 @@
     return u8;
   }
 
-  async function decodeTo16k(bytes) {
+  function validateDecodedAudioDuration(buffer, maxDurationSeconds) {
+    if (!buffer || !Number.isFinite(buffer.duration) || buffer.duration <= 0.05) {
+      throw new Error('解码音频时长无效');
+    }
+    if (buffer.duration > maxDurationSeconds) {
+      throw new Error('原音时长超过 ' + maxDurationSeconds + ' 秒限制');
+    }
+  }
+
+  async function decodeTo16k(bytes, maxDurationSeconds = Infinity) {
     const AC = window.AudioContext || window.webkitAudioContext;
     const ac = new AC();
     let buf = null;
@@ -17684,9 +17765,7 @@
         if (cp && typeof cp.catch === 'function') cp.catch(function () {});
       } catch (e) {}
     }
-    if (!buf || !isFinite(buf.duration) || buf.duration <= 0.05) {
-      throw new Error('解码音频时长无效');
-    }
+    validateDecodedAudioDuration(buf, maxDurationSeconds);
     const rate = 16000;
     const outLen = Math.max(1, Math.ceil(buf.duration * rate));
     const OC = window.OfflineAudioContext || window.webkitOfflineAudioContext;
@@ -17733,9 +17812,9 @@
     return new Uint8Array(buf);
   }
 
-  async function decodeAndHumanize16k(bytes, doHumanize) {
+  async function decodeAndHumanize16k(bytes, doHumanize, maxDurationSeconds = Infinity) {
     if (!doHumanize) {
-      const pcm0 = await decodeTo16k(bytes);
+      const pcm0 = await decodeTo16k(bytes, maxDurationSeconds);
       return { pcm: pcm0, wavBytes: null };
     }
     const AC = window.AudioContext || window.webkitAudioContext;
@@ -17749,9 +17828,7 @@
         if (cp && typeof cp.catch === 'function') cp.catch(function () {});
       } catch (e) {}
     }
-    if (!buf || !isFinite(buf.duration) || buf.duration <= 0.05) {
-      throw new Error('解码音频时长无效');
-    }
+    validateDecodedAudioDuration(buf, maxDurationSeconds);
     const rate = 16000;
     // 0.988 ~ 1.012 极轻微随机语速偏移（避免恰等于 1.000）
     const sign = Math.random() < 0.5 ? -1 : 1;
@@ -19929,30 +20006,14 @@
   }
 
   function collectBankedClozeInputs() {
-    const clozeRoot = findFirstRendered('[class*="banked-cloze"]') || document;
-    const bcRaw = Array.prototype.slice.call(document.querySelectorAll('[class*="bc-input"]')).filter(function (el) {
-      return el && isElementNotHidden(el);
-    });
-    if (bcRaw.length) {
-      const bcLeaf = bcRaw.filter(function (el) {
-        return !bcRaw.some(function (other) {
-          if (other === el || !el.contains || !el.contains(other)) return false;
-          return isValidTextCtrl(other) || !!(other.querySelector && other.querySelector('input, textarea'));
-        });
-      });
-      const mapped = [];
-      for (let i = 0; i < bcLeaf.length; i++) {
-        const el = bcLeaf[i];
-        const target = (el.tagName === 'INPUT' || el.tagName === 'TEXTAREA')
-          ? el
-          : ((el.querySelector && el.querySelector('input, textarea')) || el);
-        if (!isElementNotHidden(target) || !isValidTextCtrl(target)) continue;
-        if (mapped.indexOf(target) < 0) mapped.push(target);
-      }
-      if (mapped.length) return mapped;
-    }
-    return Array.prototype.slice.call(clozeRoot.querySelectorAll('input[type="text"]')).filter(function (el) {
-      return el && isElementNotHidden(el) && isValidTextCtrl(el);
+    const scope = '[class*="banked-cloze"], [class*="bc-input"], [class*="bc-passage"], [class*="bc-content"]';
+    const scoped = !!findFirstRendered(scope);
+    return Array.from(document.querySelectorAll('input, textarea, [class*="bc-input"]')).filter(function (el) {
+      if (!isElementNotHidden(el) || !isValidTextCtrl(el)) return false;
+      if (scoped && !el.closest(scope)) return false;
+      if (el.tagName === 'INPUT') return (el.getAttribute('type') || 'text').toLowerCase() === 'text';
+      if (el.tagName === 'TEXTAREA') return scoped;
+      return !el.querySelector('input, textarea, [class*="bc-input"]');
     });
   }
 
@@ -21511,7 +21572,7 @@
             else if (n.parentNode) n.parentNode.removeChild(n);
           });
           let blankIdx = 0;
-          const blanksInClone = Array.prototype.slice.call(clone.querySelectorAll('[class*="bc-input"], input[type="text"]'));
+          const blanksInClone = Array.prototype.slice.call(clone.querySelectorAll('[class*="bc-input"], input[type="text"], input:not([type]), textarea'));
           const topBlanks = blanksInClone.filter(function (b) {
             return !blanksInClone.some(function (other) { return other !== b && b.contains && b.contains(other); });
           });
@@ -21903,8 +21964,8 @@
 
   /* ---------------- 4 类 AI 辅助题型的页面填入、评测注入与提交 ---------------- */
   let setValTokenSeq = 0;
-  async function setReactInputValue(el, val, ctxOut) {
-    if (!el) return false;
+  async function setReactInputValue(el, val, ctxOut, canApply) {
+    if (!el || (canApply && !canApply())) return false;
     if (!isValidTextCtrl(el)) return false;
     const strVal = String(val);
     const hasExpectedValue = function () {
@@ -21917,6 +21978,7 @@
     const desc = proto ? Object.getOwnPropertyDescriptor(proto, 'value') : null;
     const setter = desc && desc.set;
     try { if (typeof el.focus === 'function') el.focus(); } catch (e) { /* ignore */ }
+    if (canApply && !canApply()) return false;
     if (setter) {
       try {
         setter.call(el, strVal);
@@ -21935,6 +21997,7 @@
       try { el.dispatchEvent(new Event(evType, { bubbles: true })); } catch (e) { /* ignore */ }
     });
     try { if (typeof el.blur === 'function') el.blur(); } catch (e) { /* ignore */ }
+    if (canApply && !canApply()) return false;
 
     if (typeof el.setAttribute === 'function' && document && document.documentElement) {
       const token = 'uph_' + (++setValTokenSeq);
@@ -21943,7 +22006,14 @@
       document.documentElement.removeAttribute(attrDone);
       const safeVal = JSON.stringify(strVal).replace(/</g, '\\u003c');
       const safeTrackerReset = JSON.stringify(strVal === '' ? ' ' : '').replace(/</g, '\\u003c');
+      const accountGuard = canApply
+        ? normUserIdToken.toString() + decodeJwtPayload.toString() + detectActiveUserId.toString()
+          + hashCacheString.toString() + getActiveChatAccountSig.toString()
+          + 'if(getActiveChatAccountSig()!==' + JSON.stringify(getActiveChatAccountSig())
+          + '||location.hash!==' + JSON.stringify(location.hash) + ')return JSON.stringify({ok:false});'
+        : '';
       const core = '(function(){try{'
+        + accountGuard
         + 'var t=document.querySelector(\'[data-uph-setval="' + token + '"]\');'
         + 'if(!t)return JSON.stringify({ok:false});'
         + 'try{if(typeof t.focus==="function")t.focus();}catch(e0){}'
@@ -22051,12 +22121,15 @@
       if (/^[A-Ha-h]{2,8}$/.test(s)) {
         for (let k = 0; k < s.length; k++) pieces.push(s[k].toUpperCase());
       } else {
+        // 只有纯字母列表才用 +、|、- 分隔，以免拆开选项正文中的连字符。
+        const bare = s.replace(/[()（）[\]【】]/g, ' ').trim();
+        if (/^[a-z](?:[\s,，、;；/|+-]+[a-z])+$/i.test(bare)) {
+          pieces.push(...bare.match(/[a-z]/ig));
+          continue;
+        }
         const splitArr = s.split(/[,，、;；/\n]+/).map(function (p) { return p.trim(); }).filter(Boolean);
         if (splitArr.length > 1) {
           for (let k = 0; k < splitArr.length; k++) pieces.push(splitArr[k]);
-        } else if (/^(?:\(?[A-Ha-h]\)?\s+)+\(?[A-Ha-h]\)?$/.test(s)) {
-          const sp = s.split(/\s+/).map(function (p) { return p.trim(); }).filter(Boolean);
-          for (let k = 0; k < sp.length; k++) pieces.push(sp[k]);
         } else {
           pieces.push(s);
         }
@@ -22176,6 +22249,29 @@
       .replace(/[.,!?;:'"()[\]{}，。！？；：（）]/g, ' ')
       .replace(/\s+/g, ' ')
       .trim();
+  }
+
+  function matchesSelectedDropdownLabel(selected, optionTexts, targetIndex) {
+    if (!selected || targetIndex < 0) return false;
+    const exact = [];
+    const normalized = [];
+    const prefixPattern = /^(?:[（(]\s*([a-z])\s*[)）]|([a-z])\s*[.、:：)）])/i;
+    const selectedPrefix = selected.match(prefixPattern);
+    const selectedCaption = selectedPrefix && (selectedPrefix[1] || selectedPrefix[2]).toUpperCase();
+    const selectedBody = stripChoiceOptPrefix(selected);
+    const normalizedBody = normalizeDropdownMatchText(selectedBody);
+    const letter = /^[A-Za-z]$/.test(selected) ? selected.toUpperCase() : '';
+    for (let i = 0; i < optionTexts.length; i++) {
+      const text = optionTexts[i];
+      const prefix = text.match(prefixPattern);
+      const caption = prefix ? (prefix[1] || prefix[2]).toUpperCase() : String.fromCharCode(65 + i);
+      if (selectedCaption && selectedCaption !== caption) continue;
+      const body = stripChoiceOptPrefix(text);
+      if (selected === text || selectedBody === body || letter === caption) exact.push(i);
+      else if (normalizedBody && normalizedBody === normalizeDropdownMatchText(body)) normalized.push(i);
+    }
+    const matches = exact.length ? exact : normalized;
+    return matches.length === 1 && matches[0] === targetIndex;
   }
 
   function matchDropdownOptionEl(optEls, choiceRaw, getTextFn) {
@@ -22373,7 +22469,7 @@
     return false;
   }
 
-  async function applyDropdownSelectChoice(res, blocksOpt) {
+  async function applyDropdownSelectChoice(res, blocksOpt, answerChecks, canApply) {
     const blocks = Array.isArray(blocksOpt) ? blocksOpt : collectDropdownSelectBlocks();
     if (!blocks.length) {
       toast('未在页面上定位到下拉选择题控件', true);
@@ -22431,7 +22527,7 @@
     const chosenDdByIndex = {};
 
     for (let i = 0; i < blocks.length; i++) {
-      if (aborted) break;
+      if (aborted || (canApply && !canApply())) break;
       const ch = choices[i];
       if (!ch) continue;
       const b = blocks[i];
@@ -22441,19 +22537,11 @@
       }
 
       const readCurValue = function () {
-        const lbl = (b.selectEl.querySelector && b.selectEl.querySelector('.Select-value-label')) || b.valueLabelEl;
+        if (b.selectEl.isConnected === false) return '';
+        const lbl = b.selectEl.querySelector('.Select-value-label');
         const txt = lbl ? cleanSingleLine(lbl) : '';
         return /^(?:点击选择|请选择)$/.test(txt) ? '' : txt;
       };
-
-      const curAlready = readCurValue();
-      const chNorm = normalizeDropdownMatchText(ch);
-      if (curAlready && chNorm && normalizeDropdownMatchText(curAlready) === chNorm) {
-        const ddTok0 = normalizeChoiceToken(ch, ddOptCounts[i], ddOptTexts[i]) || ch;
-        chosenDdByIndex[i + 1] = ddTok0;
-        applied++;
-        continue;
-      }
 
       if (!isDropdownSelectMenuOpen(b.selectEl)) {
         dispatchMouseDownLeft(b.controlEl);
@@ -22475,24 +22563,28 @@
         continue;
       }
 
-      const wantTxt = cleanSingleLine(hitOpt);
-      dispatchMouseDownLeft(hitOpt);
-      dispatchMouseUpAndClickLeft(hitOpt);
-      await Promise.resolve();
-      await sleep(16);
-
-      let updatedVal = readCurValue();
-      if ((!updatedVal || (wantTxt && normalizeDropdownMatchText(updatedVal) !== normalizeDropdownMatchText(wantTxt))) && typeof hitOpt.click === 'function') {
-        try { hitOpt.click(); } catch (e) { /* ignore */ }
+      const optionTexts = optEls.map(cleanSingleLine);
+      const targetIndex = optEls.indexOf(hitOpt);
+      const matchesTarget = () => matchesSelectedDropdownLabel(readCurValue(), optionTexts, targetIndex);
+      if (canApply && !canApply()) return 0;
+      if (!matchesTarget()) {
+        dispatchMouseDownLeft(hitOpt);
+        dispatchMouseUpAndClickLeft(hitOpt);
         await Promise.resolve();
-        updatedVal = readCurValue();
+        await sleep(16);
+        if (canApply && !canApply()) return 0;
+        if (!matchesTarget() && typeof hitOpt.click === 'function') {
+          try { hitOpt.click(); } catch (e) { /* ignore */ }
+          await Promise.resolve();
+        }
       }
 
       if (isDropdownSelectMenuOpen(b.selectEl)) {
         await closeDropdownSelectControl(b.selectEl, b.controlEl, b.inputEl);
       }
 
-      if (updatedVal && (!wantTxt || normalizeDropdownMatchText(updatedVal) === normalizeDropdownMatchText(wantTxt) || updatedVal !== curAlready)) {
+      if (matchesTarget()) {
+        if (answerChecks) answerChecks.push(matchesTarget);
         const ddTok = normalizeChoiceToken(ch, ddOptCounts[i], ddOptTexts[i]) || ch;
         chosenDdByIndex[i + 1] = ddTok;
         applied++;
@@ -22897,11 +22989,23 @@
     }
   }
 
-  async function applyObjectiveChoice(res) {
+  function createChoiceAnswerCheck(block, targetOptions) {
+    const labels = block.optEls.map(cleanSingleLine);
+    const expected = block.optEls.map(el => targetOptions.has(el));
+    return function () {
+      if (!document.body.contains(block.blk) || !isElementNotHidden(block.blk)) return false;
+      const options = extractChoiceOptionEls(block.blk);
+      return options.length === labels.length && options.every(function (el, i) {
+        return cleanSingleLine(el) === labels[i] && isChoiceOptSelected(el) === expected[i];
+      });
+    };
+  }
+
+  async function applyObjectiveChoice(res, answerChecks, canApply) {
     const explicitChoiceEl = findFirstRendered('[class*="single-choice"], [class*="multi-choice"], [class*="multiple-choice"]');
     const ddBlocks = !explicitChoiceEl ? collectDropdownSelectBlocks() : [];
     if (ddBlocks.length > 0) {
-      return await applyDropdownSelectChoice(res, ddBlocks);
+      return await applyDropdownSelectChoice(res, ddBlocks, answerChecks, canApply);
     }
 
     const blocks = collectObjectiveChoiceBlocks();
@@ -22934,6 +23038,7 @@
     let skippedDisabled = 0;
     const chosenByIndex = {};
     for (let i = 0; i < blocks.length; i++) {
+      if (aborted || (canApply && !canApply())) return 0;
       const ch = choices[i];
       if (!ch) continue;
       if (blocks[i].isMulti) {
@@ -22950,8 +23055,10 @@
           if (hit) targetOptEls.add(hit);
         }
         if (!targetOptEls.size) continue;
+        const matchesSelection = createChoiceAnswerCheck(blocks[i], targetOptEls);
         let blockDisabled = false;
         for (let oi = 0; oi < blocks[i].optEls.length; oi++) {
+          if (canApply && !canApply()) return 0;
           const optElM = blocks[i].optEls[oi];
           if (!optElM) continue;
           const cb = (optElM.matches && optElM.matches('input[type="checkbox"]'))
@@ -22990,21 +23097,8 @@
           skippedDisabled++;
           continue;
         }
-        let allMatched = true;
-        for (let oi = 0; oi < blocks[i].optEls.length; oi++) {
-          const optElM = blocks[i].optEls[oi];
-          if (!optElM) continue;
-          const cb = (optElM.matches && optElM.matches('input[type="checkbox"]'))
-            ? optElM
-            : (optElM.querySelector ? optElM.querySelector('input[type="checkbox"]') : null);
-          const wantChecked = targetOptEls.has(optElM);
-          const nowChecked = isChoiceOptSelected(optElM) || !!(cb && cb.checked);
-          if (nowChecked !== wantChecked) {
-            allMatched = false;
-            break;
-          }
-        }
-        if (allMatched) {
+        if (matchesSelection()) {
+          if (answerChecks) answerChecks.push(matchesSelection);
           chosenByIndex[i + 1] = normMulti;
           applied++;
         }
@@ -23013,6 +23107,7 @@
 
       const optEl = matchChoiceOptionEl(blocks[i].optEls, ch);
       if (!optEl) continue;
+      const matchesSelection = createChoiceAnswerCheck(blocks[i], new Set([optEl]));
       const radio = (optEl.matches && optEl.matches('input[type="radio"]'))
         ? optEl
         : (optEl.querySelector ? optEl.querySelector('input[type="radio"]') : null);
@@ -23021,6 +23116,8 @@
         continue;
       }
       if (isChoiceOptSelected(optEl) || (radio && radio.checked)) {
+        if (!matchesSelection()) continue;
+        if (answerChecks) answerChecks.push(matchesSelection);
         const tokNorm0 = normalizeChoiceToken(ch, optCounts[i], optTextsList[i]) || ch;
         chosenByIndex[i + 1] = tokNorm0;
         applied++;
@@ -23044,12 +23141,13 @@
           try { optEl.click(); } catch (e) { /* ignore */ }
         }
       }
-      let selOk = isChoiceOptSelected(optEl) || !!(radio && radio.checked);
+      let selOk = matchesSelection();
       if (!selOk) {
         await Promise.resolve();
-        selOk = isChoiceOptSelected(optEl) || !!(radio && radio.checked);
+        selOk = matchesSelection();
       }
       if (selOk) {
+        if (answerChecks) answerChecks.push(matchesSelection);
         const tokNorm = normalizeChoiceToken(ch, optCounts[i], optTextsList[i]) || ch;
         chosenByIndex[i + 1] = tokNorm;
         applied++;
@@ -23264,7 +23362,17 @@
     }
   }
 
-  async function executeGenericActionBatch(actions, controls, evalCtx) {
+  function readGenericCustomSelectValue(el) {
+    const label = el.querySelector('.Select-value-label, .ant-select-selection-selected-value, .ant-select-selection-item');
+    const value = label ? cleanSingleLine(label) : String(el.value ?? '').trim();
+    return /^(?:点击选择|请选择)$/.test(value) ? '' : value;
+  }
+
+  function isGenericOptionChecked(el) {
+    return el.tagName === 'INPUT' ? el.checked === true : isChoiceOptSelected(el);
+  }
+
+  async function executeGenericActionBatch(actions, controls, evalCtx, isCurrentPage = () => true) {
     const ALLOWED_OPS = {
       select: true, type: true, check: true, click: true,
       drag: true, pair: true, hover: true, order: true,
@@ -23281,13 +23389,15 @@
     const targetedIds = [];
     const satisfiedIds = [];
     const coveredIds = [];
+    const answerTargets = new Map();
+    const callWhileCurrent = msg => isCurrentPage() ? cdpCallRaw(msg) : Promise.resolve(null);
     const markCovered = function (rawId) {
       const uid = String(rawId || '').trim().toUpperCase();
       if (uid && coveredIds.indexOf(uid) < 0) coveredIds.push(uid);
     };
 
     for (let i = 0; i < actions.length; i++) {
-      if (aborted) break;
+      if (!isCurrentPage()) break;
       const act = actions[i] || {};
       const op = String(act.op || '').trim().toLowerCase();
       // 声明式白名单校验：严禁任何非白名单操作（如脚本执行/未知动作）
@@ -23307,16 +23417,16 @@
 
       if (op === 'pointer_click' || op === 'pointer_down' || op === 'pointer_move' || op === 'pointer_up') {
         const pt = await getSafeControlPoint(ctrl.el, act.offsetX, act.offsetY, evalCtx);
-        if (!pt) continue;
+        if (!pt || !isCurrentPage()) continue;
         const kind = op === 'pointer_click' ? 'click' : op.replace('pointer_', '');
         const r = await withPanelHiddenForPoint(pt.x, pt.y, function () {
-          return cdpCallRaw({ type: 'CDP_POINTER', kind: kind, x: pt.x, y: pt.y });
+          return callWhileCurrent({ type: 'CDP_POINTER', kind: kind, x: pt.x, y: pt.y });
         });
         if (r && r.ok) {
           evalCtx.usedEval = true;
           applied++;
           if (op === 'pointer_click') markCovered(cid);
-        } else if (kind === 'click') {
+        } else if (kind === 'click' && isCurrentPage()) {
           syntheticClick(ctrl.el);
           applied++;
           markCovered(cid);
@@ -23332,7 +23442,7 @@
         const pairPts = await getSafeControlPairPoints(ctrl.el, dstCtrl.el, evalCtx);
         if (!pairPts) continue;
         const rDrag = await withPanelHiddenForPoint(pairPts.ptA.x, pairPts.ptA.y, function () {
-          return cdpCallRaw({ type: 'CDP_POINTER', kind: 'drag', x: pairPts.ptA.x, y: pairPts.ptA.y, toX: pairPts.ptB.x, toY: pairPts.ptB.y, steps: 8 });
+          return callWhileCurrent({ type: 'CDP_POINTER', kind: 'drag', x: pairPts.ptA.x, y: pairPts.ptA.y, toX: pairPts.ptB.x, toY: pairPts.ptB.y, steps: 8 });
         });
         if (rDrag && rDrag.ok) {
           evalCtx.usedEval = true;
@@ -23350,28 +23460,31 @@
           ? ctrl.el
           : (ctrl.el.querySelector && ctrl.el.querySelector('input:not([type="hidden"]):not([disabled]), textarea:not([disabled]), [contenteditable="true"]'));
         if (!editEl || !isLegalEditableElement(editEl)) continue;
+        answerTargets.set(cid, current => String(current.currentValue ?? '').trim() === strVal.trim());
         let okType = false;
         const pt = await getSafeControlPoint(editEl, 0.5, 0.5, evalCtx);
+        if (!isCurrentPage()) break;
         if (pt && hasExtRuntime()) {
           const clk = await withPanelHiddenForPoint(pt.x, pt.y, function () {
-            return cdpCallRaw({ type: 'CDP_POINTER', kind: 'click', x: pt.x, y: pt.y });
+            return callWhileCurrent({ type: 'CDP_POINTER', kind: 'click', x: pt.x, y: pt.y });
           });
-          if (clk && clk.ok) {
+          if (clk && clk.ok && isCurrentPage()) {
             evalCtx.usedEval = true;
             try { if (typeof editEl.select === 'function') editEl.select(); } catch (e) { /* ignore */ }
-            await cdpCallRaw({ type: 'CDP_KEY', key: 'a', modifiers: 2 });
-            await cdpCallRaw({ type: 'CDP_KEY', key: 'Backspace' });
-            const ins = await cdpCallRaw({ type: 'CDP_INSERT_TEXT', text: strVal });
+            await callWhileCurrent({ type: 'CDP_KEY', key: 'a', modifiers: 2 });
+            await callWhileCurrent({ type: 'CDP_KEY', key: 'Backspace' });
+            const ins = await callWhileCurrent({ type: 'CDP_INSERT_TEXT', text: strVal });
             if (ins && ins.ok) okType = true;
           }
         }
+        if (!isCurrentPage()) break;
         if (editEl.tagName === 'INPUT' || editEl.tagName === 'TEXTAREA') {
           if (String(editEl.value || '').trim() === strVal.trim()) {
             satisfiedIds.push(cid);
             markCovered(cid);
           }
           if (!okType || String(editEl.value || '') !== strVal) {
-            okType = !!(await setReactInputValue(editEl, strVal, evalCtx)) || okType;
+            okType = !!(await setReactInputValue(editEl, strVal, evalCtx, isCurrentPage)) || okType;
           }
         } else if (!okType) {
           try { if (typeof editEl.focus === 'function') editEl.focus(); } catch (e) { /* ignore */ }
@@ -23392,11 +23505,12 @@
         const keyName = String(act.key || act.value || '').trim();
         if (!keyName) continue;
         const pt = await getSafeControlPoint(ctrl.el, 0.5, 0.5, evalCtx);
+        if (!isCurrentPage()) break;
         if (pt && hasExtRuntime()) {
           await withPanelHiddenForPoint(pt.x, pt.y, function () {
-            return cdpCallRaw({ type: 'CDP_POINTER', kind: 'click', x: pt.x, y: pt.y });
+            return callWhileCurrent({ type: 'CDP_POINTER', kind: 'click', x: pt.x, y: pt.y });
           });
-          const rk = await cdpCallRaw({ type: 'CDP_KEY', key: keyName });
+          const rk = await callWhileCurrent({ type: 'CDP_KEY', key: keyName });
           if (rk && rk.ok) {
             evalCtx.usedEval = true;
             applied++;
@@ -23416,6 +23530,7 @@
       }
 
       if (op === 'select') {
+        answerTargets.set(cid, () => false);
         const wantTarget = act.value != null && String(act.value).trim()
           ? String(act.value).trim()
           : String(act.text || '').trim();
@@ -23433,6 +23548,8 @@
           if (!hitOpt) hitOpt = matchDropdownOptionEl(optEls, wantTarget);
           if (!hitOpt && act.text) hitOpt = matchDropdownOptionEl(optEls, act.text);
           if (!hitOpt) continue;
+          const expectedValue = String(hitOpt.value);
+          answerTargets.set(cid, current => String(current.el.value) === expectedValue);
 
           const selProto = window.HTMLSelectElement && window.HTMLSelectElement.prototype;
           const selDesc = selProto ? Object.getOwnPropertyDescriptor(selProto, 'value') : null;
@@ -23453,20 +23570,6 @@
         if (ctrl.controlType === 'select_custom') {
           const ctrlEl = (ctrl.el.querySelector && ctrl.el.querySelector('.Select-control, .ant-select-selection, .ant-select-selector')) || ctrl.el;
           const inputEl = (ctrl.el.querySelector && ctrl.el.querySelector('.Select-input input, input[role="combobox"]')) || null;
-          const readCustomVal = function () {
-            const valEl = ctrl.el.querySelector
-              ? ctrl.el.querySelector('.Select-value-label, .ant-select-selection-selected-value, .ant-select-selection-item')
-              : null;
-            const curRaw = valEl ? cleanSingleLine(valEl) : (typeof ctrl.el.value === 'string' ? ctrl.el.value.trim() : '');
-            return /^(?:点击选择|请选择)$/.test(curRaw) ? '' : curRaw;
-          };
-          const prevCustomVal = readCustomVal();
-          if (prevCustomVal && normalizeDropdownMatchText(prevCustomVal) === normalizeDropdownMatchText(wantTarget)) {
-            satisfiedIds.push(cid);
-            markCovered(cid);
-            applied++;
-            continue;
-          }
           if (!isDropdownSelectMenuOpen(ctrl.el)) {
             dispatchMouseDownLeft(ctrlEl);
             if (!(ctrl.el.classList && ctrl.el.classList.contains('Select'))) {
@@ -23477,6 +23580,7 @@
           let optEls = readOpenDropdownOptionEls(ctrl.el);
           if (!optEls.length) {
             await sleep(20);
+            if (!isCurrentPage()) break;
             optEls = readOpenDropdownOptionEls(ctrl.el);
           }
           const hitOpt = matchDropdownOptionEl(optEls, wantTarget) || (act.text ? matchDropdownOptionEl(optEls, act.text) : null);
@@ -23484,22 +23588,34 @@
             await closeDropdownSelectControl(ctrl.el, ctrlEl, inputEl);
             continue;
           }
-          const wantCustomTxt = cleanSingleLine(hitOpt);
+          const optionTexts = optEls.map(cleanSingleLine);
+          const targetIndex = optEls.indexOf(hitOpt);
+          const readSelected = current => matchesSelectedDropdownLabel(readGenericCustomSelectValue(current.el), optionTexts, targetIndex);
+          answerTargets.set(cid, readSelected);
+          const matchesTarget = () => ctrl.el.isConnected !== false && readSelected(ctrl);
+          if (matchesTarget()) {
+            await closeDropdownSelectControl(ctrl.el, ctrlEl, inputEl);
+            if (matchesTarget()) {
+              satisfiedIds.push(cid);
+              markCovered(cid);
+              applied++;
+            }
+            continue;
+          }
           dispatchMouseDownLeft(hitOpt);
           dispatchMouseUpAndClickLeft(hitOpt);
           await Promise.resolve();
           await sleep(16);
-          let nextCustomVal = readCustomVal();
-          const needCustomFallback = !nextCustomVal || (wantCustomTxt && normalizeDropdownMatchText(nextCustomVal) !== normalizeDropdownMatchText(wantCustomTxt));
+          if (!isCurrentPage()) break;
+          const needCustomFallback = !matchesTarget();
           if (needCustomFallback && typeof hitOpt.click === 'function') {
             try { hitOpt.click(); } catch (e) { /* ignore */ }
             await Promise.resolve();
-            nextCustomVal = readCustomVal();
           }
           if (isDropdownSelectMenuOpen(ctrl.el)) {
             await closeDropdownSelectControl(ctrl.el, ctrlEl, inputEl);
           }
-          if (nextCustomVal && (!wantCustomTxt || normalizeDropdownMatchText(nextCustomVal) === normalizeDropdownMatchText(wantCustomTxt) || nextCustomVal !== prevCustomVal)) {
+          if (matchesTarget()) {
             applied++;
             markCovered(cid);
           }
@@ -23511,12 +23627,13 @@
         if (ctrl.controlType !== 'text_input' && !isLegalEditableElement(ctrl.el)) continue;
         const strVal = act.value != null ? String(act.value) : (act.text != null ? String(act.text) : '');
         if (!isLegalEditableElement(ctrl.el)) continue;
+        answerTargets.set(cid, current => String(current.currentValue ?? '').trim() === strVal.trim());
         if (String(ctrl.currentValue || '').trim() === strVal.trim()) {
           satisfiedIds.push(cid);
           markCovered(cid);
         }
         if (ctrl.el.tagName === 'INPUT' || ctrl.el.tagName === 'TEXTAREA') {
-          if (await setReactInputValue(ctrl.el, strVal, evalCtx)) {
+          if (await setReactInputValue(ctrl.el, strVal, evalCtx, isCurrentPage)) {
             applied++;
             markCovered(cid);
           }
@@ -23535,7 +23652,7 @@
       if (op === 'check' || op === 'click') {
         let targets = [];
         if (Array.isArray(act.values) && act.values.length) {
-          targets = act.values.map(function (v) { return String(v || '').trim(); }).filter(Boolean);
+          targets = act.values.map(function (v) { return String(v ?? '').trim(); });
         } else if (act.value != null && String(act.value).trim()) {
           targets = [String(act.value).trim()];
         } else if (act.text != null && String(act.text).trim()) {
@@ -23550,91 +23667,72 @@
         }
 
         const optPool = (Array.isArray(ctrl.optionEls) && ctrl.optionEls.length) ? ctrl.optionEls : [ctrl.el];
-        const isOptNowChecked = function (el) {
-          if (!el) return false;
-          if (el.tagName === 'INPUT') return !!el.checked;
-          return isChoiceOptSelected(el);
+        answerTargets.set(cid, () => false);
+        const matched = targets.map(target => matchDropdownOptionEl(optPool, target, readChoiceInputOptionText));
+        if (matched.some(el => !el)) continue;
+        const targetSet = new Set(matched);
+        const isMulti = ctrl.controlType === 'checkbox_group' || (ctrl.controlType === 'clickable_group' && targetSet.size > 1);
+        if (!isMulti && targetSet.size !== 1) continue;
+        const selected = optPool.map(el => targetSet.has(el));
+        const matchesTarget = function (current) {
+          const options = current.optionEls.length ? current.optionEls : [current.el];
+          return options.length === selected.length && options.every(function (el, idx) {
+            return isGenericOptionChecked(el) === selected[idx];
+          });
         };
+        answerTargets.set(cid, matchesTarget);
+        if (matchesTarget(ctrl)) {
+          satisfiedIds.push(cid);
+          applied++;
+          markCovered(cid);
+          continue;
+        }
         const toggleChoiceOpt = async function (el, wantChecked) {
+          if (!isCurrentPage()) return;
           syntheticClick(el);
-          let stillMismatch = wantChecked ? !isOptNowChecked(el) : isOptNowChecked(el);
+          let stillMismatch = isGenericOptionChecked(el) !== wantChecked;
           if (stillMismatch) {
             await Promise.resolve();
-            stillMismatch = wantChecked ? !isOptNowChecked(el) : isOptNowChecked(el);
+            stillMismatch = isGenericOptionChecked(el) !== wantChecked;
           }
+          if (!isCurrentPage()) return;
           if (stillMismatch && wantChecked && el.tagName !== 'INPUT' && el.querySelector) {
             const inner = el.querySelector('[class*="single-choice--content"], [class*="single-choice--index"], [role="radio"], [role="checkbox"], label');
             if (inner && inner !== el) {
               syntheticClick(inner);
               await Promise.resolve();
-              stillMismatch = !isOptNowChecked(el);
+              stillMismatch = !isGenericOptionChecked(el);
             }
           }
-          if (stillMismatch && typeof el.click === 'function') {
+          if (stillMismatch && isCurrentPage() && typeof el.click === 'function') {
             try { el.click(); } catch (e) { /* ignore */ }
             await Promise.resolve();
           }
         };
-        let stepHit = 0;
-        const isMultiCheckMode = (op === 'check' || op === 'click') &&
-          (ctrl.controlType === 'checkbox_group' || (ctrl.controlType === 'clickable_group' && targets.length > 1));
-        if (isMultiCheckMode && Array.isArray(ctrl.optionEls) && ctrl.optionEls.length > 0) {
-          const targetSet = new Set();
-          for (let t = 0; t < targets.length; t++) {
-            const hitEl = matchDropdownOptionEl(ctrl.optionEls, targets[t], readChoiceInputOptionText);
-            if (hitEl) targetSet.add(hitEl);
-          }
-          if (targetSet.size > 0) {
-            for (let oi = 0; oi < ctrl.optionEls.length; oi++) {
-              const optEl = ctrl.optionEls[oi];
-              if (!optEl || targetSet.has(optEl) || isChoiceOptDisabled(optEl, optEl)) continue;
-              if (isChoiceOptSelected(optEl) || optEl.checked === true) {
-                await toggleChoiceOpt(optEl, false);
-                stepHit++;
-              }
+        if (isMulti) {
+          for (const el of optPool) {
+            if (!targetSet.has(el) && !isChoiceOptDisabled(el, el) && isGenericOptionChecked(el)) {
+              await toggleChoiceOpt(el, false);
             }
-            const targetList = Array.from(targetSet);
-            for (let ti = 0; ti < targetList.length; ti++) {
-              const hitEl = targetList[ti];
-              if (isChoiceOptDisabled(hitEl, hitEl)) continue;
-              if (isChoiceOptSelected(hitEl) || hitEl.checked === true) {
-                stepHit++;
-                satisfiedIds.push(cid);
-                markCovered(cid);
-                continue;
-              }
-              await toggleChoiceOpt(hitEl, true);
-              stepHit++;
-            }
-          }
-        } else {
-          for (let t = 0; t < targets.length; t++) {
-            const hitEl = matchDropdownOptionEl(optPool, targets[t], readChoiceInputOptionText);
-            if (!hitEl || isChoiceOptDisabled(hitEl, hitEl)) continue;
-            if (isChoiceOptSelected(hitEl) || hitEl.checked === true) {
-              stepHit++;
-              satisfiedIds.push(cid);
-              markCovered(cid);
-              continue;
-            }
-            await toggleChoiceOpt(hitEl, true);
-            stepHit++;
           }
         }
-        if (stepHit > 0) {
-          applied++;
-          markCovered(cid);
+        for (const el of targetSet) {
+          if (!isChoiceOptDisabled(el, el) && !isGenericOptionChecked(el)) await toggleChoiceOpt(el, true);
         }
+        applied++;
+        markCovered(cid);
         continue;
       }
 
       if (op === 'hover') {
         const pt = await getSafeControlPoint(ctrl.el, 0.5, 0.5, evalCtx);
+        if (!isCurrentPage()) break;
         if (pt && hasExtRuntime()) {
           await withPanelHiddenForPoint(pt.x, pt.y, function () {
-            return cdpCallRaw({ type: 'CDP_POINTER', kind: 'move', x: pt.x, y: pt.y });
+            return callWhileCurrent({ type: 'CDP_POINTER', kind: 'move', x: pt.x, y: pt.y });
           });
         }
+        if (!isCurrentPage()) break;
         const rect = ctrl.el.getBoundingClientRect();
         const cx = rect.left + rect.width / 2;
         const cy = rect.top + rect.height / 2;
@@ -23644,13 +23742,14 @@
           } catch (e) { /* ignore */ }
         });
         await sleep(300);
-        readOpenDropdownOptionEls(ctrl.el);
+        if (!isCurrentPage()) break;
+        const options = readOpenDropdownOptionEls(ctrl.el);
         const thenObj = (act.then && typeof act.then === 'object') ? act.then : null;
         const clickText = thenObj && thenObj.clickText ? String(thenObj.clickText) : '';
         if (clickText) {
           try {
-            const hit = findByText(new RegExp(clickText.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')));
-            if (hit) await smartClick(hit, null, 200);
+            const hit = options.find(option => cleanSingleLine(option) === clickText && isElementNotHidden(option));
+            if (hit) syntheticClick(hit);
           } catch (e) { /* ignore */ }
         }
         applied++;
@@ -23665,6 +23764,7 @@
           dispatchMouseDownLeft(ctrl.el);
           dispatchMouseUpAndClickLeft(ctrl.el);
           await sleep(250);
+          if (!isCurrentPage()) break;
           dispatchMouseDownLeft(pairCtrl.el);
           dispatchMouseUpAndClickLeft(pairCtrl.el);
           applied++;
@@ -23712,6 +23812,7 @@
         let moved = false;
         for (let w = 0; w < 5; w++) {
           await sleep(320);
+          if (!isCurrentPage()) break;
           try {
             const curIdx = Array.prototype.indexOf.call(srcParent.children, srcEl);
             const curDstIdx = Array.prototype.indexOf.call(dstParent.children, dstEl);
@@ -23720,11 +23821,12 @@
         }
 
         // DOM 未变化时直接走可信 CDP 坐标拖拽兜底（同步测双端坐标防滚屏漂移）
+        if (!isCurrentPage()) break;
         if (!moved) {
           const pairPts = await getSafeControlPairPoints(srcEl, dstEl, evalCtx);
           if (pairPts && hasExtRuntime()) {
             const rDrag = await withPanelHiddenForPoint(pairPts.ptA.x, pairPts.ptA.y, function () {
-              return cdpCallRaw({ type: 'CDP_POINTER', kind: 'drag', x: pairPts.ptA.x, y: pairPts.ptA.y, toX: pairPts.ptB.x, toY: pairPts.ptB.y, steps: 8 });
+              return callWhileCurrent({ type: 'CDP_POINTER', kind: 'drag', x: pairPts.ptA.x, y: pairPts.ptA.y, toX: pairPts.ptB.x, toY: pairPts.ptB.y, steps: 8 });
             });
             if (rDrag && rDrag.ok) {
               evalCtx.usedEval = true;
@@ -23752,7 +23854,8 @@
       requestedRead: requestedRead,
       targetedIds: targetedIds,
       satisfiedIds: satisfiedIds,
-      coveredIds: coveredIds
+      coveredIds: coveredIds,
+      answerTargets: answerTargets
     };
   }
 
@@ -23872,26 +23975,56 @@
     return !!rows && plan.every(function (entry, i) { return rows[i].matchLetter === entry.letter; });
   }
 
-  async function applyGenericExerciseActions(res) {
-    let curSt = res && res.structured && typeof res.structured === 'object' ? res.structured : null;
-    if (curSt && typeof curSt.unsolvableReason === 'string' && curSt.unsolvableReason.trim() && !(Array.isArray(curSt.actions) && curSt.actions.length)) {
-      const reason = curSt.unsolvableReason.trim();
-      logEvent('AI 判定当前通用题型无法自动作答：' + reason, 'warn');
-      toast('本题型无法自动作答：' + reason, true);
-      return 0;
+  function genericControlIdentity(control) {
+    const node = control.el;
+    return JSON.stringify([
+      control.controlType, control.stem, control.matchGroup || '', node.tagName,
+      node.getAttribute('id') || '', node.getAttribute('name') || '',
+      control.controlType === 'select_custom' ? [] : control.options
+    ]);
+  }
+
+  function matchGenericControls(previous, current) {
+    const previousKeys = previous.map(genericControlIdentity);
+    const currentKeys = current.map(genericControlIdentity);
+    const matches = new Map();
+    const claimed = new Set();
+    for (let i = 0; i < previous.length; i++) {
+      const prior = previous[i];
+      const key = previousKeys[i];
+      let idx = current.findIndex((ctrl, j) => !claimed.has(j) && ctrl.el === prior.el && currentKeys[j] === key);
+      if (idx < 0) {
+        if (previousKeys.filter(k => k === key).length !== 1 || currentKeys.filter(k => k === key).length !== 1) return null;
+        idx = currentKeys.indexOf(key);
+      }
+      if (claimed.has(idx)) return null;
+      claimed.add(idx);
+      matches.set(prior, current[idx]);
     }
-    if (!curSt || !Array.isArray(curSt.actions) || !curSt.actions.length) {
-      toast('未能从 AI 返回结果中解析出可执行操作列表', true);
+    return matches;
+  }
+
+  async function applyGenericExerciseActions(res, answerChecks, canApply) {
+    let curSt = res && res.structured && typeof res.structured === 'object' ? res.structured : null;
+    const pause = function (reason) {
+      stopSubmitFlowAndReport('通用题待核对（' + reason + '）');
       return 0;
+    };
+    const initialReasons = getAiPendingReviewReasons(res, null, { willSubmit: true });
+    if (initialReasons.length) return pause(initialReasons[0]);
+    if (!curSt || !Array.isArray(curSt.actions) || !curSt.actions.length) {
+      return pause('未能从 AI 返回结果中解析出可执行操作列表');
     }
 
     const startSec = curSecKey();
     const startStep = readPageStepInfo();
     const startTab = readActiveTabVisitTag();
     const isCurrentPage = function () {
-      return !aborted && curSecKey() === startSec && readPageStepInfo() === startStep && readActiveTabVisitTag() === startTab;
+      return !aborted && (!canApply || canApply()) && curSecKey() === startSec && readPageStepInfo() === startStep &&
+        readActiveTabVisitTag() === startTab;
     };
-    const sequenceRows = scanGenericInteractiveControls().filter(function (c) { return c.controlType === 'sequence_match'; });
+    let plannedControls = scanGenericInteractiveControls();
+    const sequenceRows = plannedControls.filter(function (c) { return c.controlType === 'sequence_match'; });
     const sequencePlan = sequenceRows.length ? buildSequenceMatchPlan(sequenceRows, curSt.actions) : null;
     if (sequenceRows.length && !sequencePlan) {
       stopSubmitFlowAndReport('拖拽配对待核对（同组每个题目行需要一个有效选项，选项须各使用一次）');
@@ -23900,9 +24033,9 @@
 
     const evalCtx = { usedEval: false, cdpAttached: false };
     const MAX_REACT_ROUNDS = 5;
-    const coveredCtrlIds = new Set();
+    const required = plannedControls.filter(c => c.controlType !== 'sequence_match');
+    const completed = new Map();
     let totalRejected = 0;
-    let lastControlsCount = 0;
     let lastDiff = null;
     let prevStateHash = '';
     let diffRetryUsed = false;
@@ -23914,53 +24047,80 @@
         return 0;
       }
       for (let round = 1; round <= MAX_REACT_ROUNDS; round++) {
-        if (!isCurrentPage()) break;
-        const actions = (curSt && Array.isArray(curSt.actions)) ? curSt.actions : [];
-        if (!actions.length) break;
+        if (!isCurrentPage()) return 0;
+        const actions = Array.isArray(curSt.actions) ? curSt.actions : [];
+        if (!actions.length) {
+          if (curSt.done === true) break;
+          return pause('重扫尚未完成，AI 未返回后续动作');
+        }
 
         const controls = scanGenericInteractiveControls();
-        lastControlsCount = controls.length;
-        if (!controls.length) {
-          if (round === 1) toast('未在页面上扫描到可作答交互控件', true);
-          break;
+        const plannedMatches = matchGenericControls(plannedControls, controls);
+        if (!plannedMatches || controls.length !== plannedControls.length ||
+          plannedControls.some(ctrl => plannedMatches.get(ctrl).id !== ctrl.id)) {
+          return pause('题目控件在作答前发生变化');
         }
         const otherControls = controls.filter(function (c) { return c.controlType !== 'sequence_match'; });
-        if (!otherControls.length) break;
+        const requiredMatches = matchGenericControls(required, otherControls);
+        if (!requiredMatches) return pause('有待核对的题目控件发生变化');
 
         const beforeSnap = snapshotGenericControlsState(controls);
-        const batchRes = await executeGenericActionBatch(actions, otherControls, evalCtx);
+        const batchRes = await executeGenericActionBatch(actions, otherControls, evalCtx, isCurrentPage);
         totalRejected += batchRes.rejectedUnsafe;
-        if (!isCurrentPage()) break;
+        if (!isCurrentPage()) return 0;
 
         await sleep(320);
+        if (!isCurrentPage()) return 0;
         const afterControls = scanGenericInteractiveControls();
-        lastControlsCount = afterControls.length;
+        const afterMatches = matchGenericControls(controls, afterControls);
+        if (!afterMatches) return pause('作答后有题目消失或被替换');
         const afterSnap = snapshotGenericControlsState(afterControls);
-        const diff = diffGenericControlsState(beforeSnap, afterSnap, batchRes.targetedIds, batchRes.satisfiedIds);
+        const afterIdByBeforeId = new Map(controls.map(ctrl => [ctrl.id, afterMatches.get(ctrl).id]));
+        const remapIds = ids => ids.map(id => afterIdByBeforeId.get(id));
+        const comparableBefore = beforeSnap.map(item => ({ ...item, id: afterIdByBeforeId.get(item.id) }));
+        const diff = diffGenericControlsState(comparableBefore, afterSnap, remapIds(batchRes.targetedIds), remapIds(batchRes.satisfiedIds));
         lastDiff = diff;
         const satisfied = new Set(batchRes.satisfiedIds || []);
+        const targeted = new Set(batchRes.targetedIds);
         const changed = new Set(diff.changedIds);
         const reported = new Set(batchRes.coveredIds || []);
-        for (const control of afterControls) {
-          if (satisfied.has(control.id) || (reported.has(control.id) && changed.has(control.id))) {
-            coveredCtrlIds.add(control.id);
+        const snapshots = new Map(afterSnap.map(state => [state.id, state]));
+        for (const [original, previous] of requiredMatches) {
+          const current = afterMatches.get(previous);
+          const target = batchRes.answerTargets.get(previous.id);
+          if (targeted.has(previous.id)) completed.delete(original);
+          if (target) {
+            if (target(current)) completed.set(original, target);
+          } else if (satisfied.has(previous.id) || (reported.has(previous.id) && changed.has(current.id))) {
+            const expected = snapshots.get(current.id);
+            const check = function (control) {
+              const actual = snapshotGenericControlsState([control])[0];
+              return actual.currentValue === expected.currentValue &&
+                (actual.controlType !== 'draggable' || actual.orderIdx === expected.orderIdx);
+            };
+            completed.set(original, check);
           }
         }
 
+        const existing = new Set(afterMatches.values());
+        for (const ctrl of afterControls) {
+          if (!existing.has(ctrl) && ctrl.controlType !== 'sequence_match') required.push(ctrl);
+        }
         const wantDynamicNext = batchRes.requestedRead || (curSt && curSt.done === false);
-        const allowSubmitVerify = submitVerifyGet();
-        const needDiffRetry = allowSubmitVerify && !wantDynamicNext && !diffRetryUsed && (diff.unchangedTargets.length > 0 || !!diff.pageErrHint);
+        const diffPending = diff.unchangedTargets.length > 0 || !!diff.pageErrHint;
+        const needDiffRetry = submitVerifyGet() && !wantDynamicNext && !diffRetryUsed && diffPending;
 
         if (!wantDynamicNext && !needDiffRetry) break;
-        if (round >= MAX_REACT_ROUNDS) break;
+        if (round >= MAX_REACT_ROUNDS) return pause('已达到重扫轮次上限，仍有答案待核对');
         if (diff.stateHash && diff.stateHash === prevStateHash) {
-          logEvent('通用题型闭环状态未再变化，触发防死循环早停（第 ' + round + ' 轮）', 'warn');
-          break;
+          return pause('重扫后题面或作答状态未再变化');
         }
         prevStateHash = diff.stateHash;
         if (needDiffRetry) diffRetryUsed = true;
 
-        if (!aiConfigState.configured || !aiConfigState.hostGranted || !aiConfigState.configStamp) break;
+        if (!aiConfigState.configured || !aiConfigState.hostGranted || !aiConfigState.configStamp) {
+          return pause('AI 配置失效，未能完成重扫');
+        }
         setStep(wantDynamicNext
           ? ('动态题面重扫，进入第 ' + (round + 1) + ' 轮作答…')
           : ('检测到 ' + diff.unchangedTargets.length + ' 项未生效，反馈 AI 修正重试…'), 78);
@@ -23968,6 +24128,7 @@
           ? ('通用题型 ReAct 第 ' + (round + 1) + ' 轮动态重扫（新控件 ' + diff.newIds.length + ' 个）')
           : ('通用题型状态差异反馈重试（未生效：' + (diff.unchangedTargets.join(',') || '页面报错') + '）'), 'info');
 
+        plannedControls = afterControls;
         const nextPayload = await extractGenericExerciseForAi({
           includeAx: true,
           includeVision: true,
@@ -23975,7 +24136,7 @@
           round: round + 1,
           feedbackDiff: diff.diffText || '部分控件执行后未见状态变化，请复查并修正。'
         });
-        if (aborted) break;
+        if (!isCurrentPage()) return 0;
 
         const nextReqId = 'ai-gen-r' + (round + 1) + '-' + Date.now() + '-' + Math.random().toString(36).slice(2, 7);
         const nextResp = await sendAiChatWithAbort({
@@ -23986,23 +24147,19 @@
           payload: nextPayload
         }, 50000);
 
-        if (!nextResp || !nextResp.ok || !nextResp.structured) {
-          logEvent('通用题型第 ' + (round + 1) + ' 轮 AI 反馈未返回有效动作：' + ((nextResp && nextResp.err) || '空响应'), 'warn');
-          break;
+        if (!isCurrentPage()) return 0;
+        if (!nextResp?.ok || !nextResp.structured) {
+          return pause('第 ' + (round + 1) + ' 轮 AI 未返回有效结果：' + (nextResp?.err || '空响应'));
         }
+        const pending = getAiPendingReviewReasons(nextResp, nextPayload.missingMaterials, {
+          willSubmit: true,
+          materialStatus: nextResp.materialStatus || nextPayload.materialStatus
+        });
+        if (pending.length) return pause(pending[0]);
         if (nextResp.visionFallback) {
           logEvent('当前模型不支持视觉截图，已自动降级为纯文本树完成第 ' + (round + 1) + ' 轮修正', 'info');
         }
         curSt = nextResp.structured;
-        if (curSt.unsolvableReason && String(curSt.unsolvableReason).trim()) {
-          const uReason = String(curSt.unsolvableReason).trim();
-          logEvent('AI 反馈回路判定余下题目无法自动作答：' + uReason, 'warn');
-          toast('部分题项无法自动作答：' + uReason, true);
-          break;
-        }
-        if (curSt.done === true && !(Array.isArray(curSt.actions) && curSt.actions.length)) {
-          break;
-        }
       }
     } finally {
       if ((evalCtx.usedEval || evalCtx.cdpAttached) && hasExtRuntime()) {
@@ -24014,21 +24171,33 @@
       if (aborted) setStep('已中止', null);
       return 0;
     }
-    if (sequencePlan) {
-      const rows = isCurrentPage() ? readSequenceMatchPlanRows(sequencePlan) : null;
-      if (!rows || !sequencePlan.every(function (entry, i) { return rows[i].matchLetter === entry.letter; })) {
-        stopSubmitFlowAndReport('拖拽配对待核对（最终排列已变化）');
-        return 0;
+    const readAnswerCount = function () {
+      if (!isCurrentPage()) return null;
+      const controls = scanGenericInteractiveControls();
+      const ordinary = controls.filter(c => c.controlType !== 'sequence_match');
+      if (ordinary.length !== required.length || controls.length - ordinary.length !== sequenceRows.length) return null;
+      const matches = matchGenericControls(required, ordinary);
+      if (!matches) return null;
+      let verified = 0;
+      if (sequencePlan) {
+        const rows = readSequenceMatchPlanRows(sequencePlan);
+        if (!rows || !rows.every((row, i) => row.matchLetter === sequencePlan[i].letter)) return null;
+        verified += rows.length;
       }
-      for (const row of rows) coveredCtrlIds.add(row.id);
-    }
-    const effApplied = scanGenericInteractiveControls().filter(function (control) {
-      if (!coveredCtrlIds.has(control.id)) return false;
-      return control.controlType === 'draggable' || Boolean(String(control.currentValue || '').trim());
-    }).length;
+      for (const [original, current] of matches) {
+        const check = completed.get(original);
+        if (check && check(current) && (current.controlType === 'draggable' || String(current.currentValue ?? '').trim())) verified++;
+      }
+      return verified;
+    };
+    if (lastDiff?.pageErrHint) return pause(lastDiff.pageErrHint);
+    const effApplied = readAnswerCount();
+    if (effApplied === null) return pause('题面或配对排列发生变化');
+    const expectedCount = required.length + sequenceRows.length;
     if (effApplied > 0) {
+      if (answerChecks) answerChecks.push(() => readAnswerCount() === expectedCount);
       const stillUnchanged = (lastDiff && Array.isArray(lastDiff.unchangedTargets)) ? lastDiff.unchangedTargets.length : 0;
-      const missedCtrl = Math.max(stillUnchanged, lastControlsCount - effApplied);
+      const missedCtrl = Math.max(stillUnchanged, expectedCount - effApplied);
       toast('AI 自适应已完成 ' + effApplied + ' 处作答填充'
         + (missedCtrl > 0 ? '（' + missedCtrl + ' 个控件待核对）' : ''), true);
       return effApplied;
@@ -24200,7 +24369,7 @@
     }
   }
 
-  async function applyBankedCloze(res) {
+  async function applyBankedCloze(res, answerChecks, canApply) {
     const inputs = collectBankedClozeInputs();
     if (!inputs.length) {
       toast('未在页面上定位到选词填空输入框', true);
@@ -24250,16 +24419,18 @@
         const inp = inputs[i];
         const useCaption = captionModes.get(i + 1) ?? useCaptionFirst;
         const primaryVal = (useCaption && entry.caption) ? entry.caption : (entry.word || entry.caption);
-        if (await setReactInputValue(inp, primaryVal, evalCtx)) {
+        if (canApply && !canApply()) return 0;
+        if (await setReactInputValue(inp, primaryVal, evalCtx, canApply)) {
           // 双重兜底：若页面原生 InputTd.uexWords 将长词截断成末尾 1~2 个字符（如 doing -> g），立即改填选项标识 B/A/C
           if (!useCaption && entry.caption && entry.word && entry.word.length > 2) {
             const actualNow = String(inp.value || '').trim();
             if (actualNow.length > 0 && actualNow.length <= 2 && actualNow.toLowerCase() !== entry.word.toLowerCase()) {
-              await setReactInputValue(inp, entry.caption, evalCtx);
+              await setReactInputValue(inp, entry.caption, evalCtx, canApply);
             }
           }
           const actual = String(inp.value || '').trim().toLowerCase();
           if (actual && [entry.word, entry.caption].some(function (v) { return v && v.toLowerCase() === actual; })) {
+            if (answerChecks) answerChecks.push(() => inp.isConnected !== false && String(inp.value || '').trim().toLowerCase() === actual);
             filledByIndex[i + 1] = stripBankPrefix(entry.word || entry.caption || '');
             applied++;
           }
@@ -24324,7 +24495,7 @@
     return mapped.some(Boolean) ? mapped : [];
   }
 
-  async function applyShortAnswer(res) {
+  async function applyShortAnswer(res, answerChecks, canApply) {
     const tas = collectShortAnswerNodes().textareas;
     if (!tas.length) {
       toast('未在页面上定位到简答题文本框', true);
@@ -24339,10 +24510,14 @@
     const evalCtx = { usedEval: false };
     try {
       for (let i = 0; i < tas.length; i++) {
-        if (aborted) break;
+        if (aborted || (canApply && !canApply())) break;
         const txt = drafts[i];
         if (!txt) continue;
-        if (await setReactInputValue(tas[i], txt, evalCtx)) applied++;
+        const field = tas[i];
+        if (await setReactInputValue(field, txt, evalCtx, canApply)) {
+          if (answerChecks) answerChecks.push(() => field.isConnected !== false && field.value === txt);
+          applied++;
+        }
       }
     } finally {
       if (evalCtx.usedEval && hasExtRuntime()) {
@@ -25583,7 +25758,7 @@
   }
 
   // 泛化跨题型分页导航：兼容任意前后页题型及按钮驱动/哈希路由驱动翻页，支持多步跨页直达目标页码
-  async function navigateExerciseToPage(targetPageNum) {
+  async function navigateExerciseToPage(targetPageNum, canNavigate = () => true) {
     const prevAllowKey = allowRunGroupKey;
     const cAllow = ctx();
     if (cAllow && !allowRunGroupKey) {
@@ -25594,7 +25769,7 @@
       const startStep = (readPageStepInfo() || '').match(/^(\d+)\/(\d+)$/);
       const hopLimit = startStep ? Math.max(1, Math.abs(Number(startStep[1]) - targetNum)) : 8;
       for (let stepHop = 0; stepHop < hopLimit; stepHop++) {
-        if (aborted) return false;
+        if (aborted || !canNavigate()) return false;
         const stepBefore = readPageStepInfo() || '';
         const curPm = stepBefore.match(/^(\d+)\s*\/\s*(\d+)$/);
         const curNum = curPm ? Number(curPm[1]) : 0;
@@ -25618,9 +25793,10 @@
             const sa = readPageStepInfo() || '';
             const fa = getContinuousDomFingerprint();
             return (stepBefore ? (sa && sa !== stepBefore) : (fa && fa !== fpBefore));
-          }, 360));
+          }, 360, canNavigate));
         } else if (hasPageHashPattern) {
           const seqPagesNav = isNamedRoutePage ? await resolveSeqPagesForHashNav() : null;
+          if (!canNavigate()) return false;
           const nextHash = buildSpeakingOpenPageHash(location.hash, nextStepHashNum, seqPagesNav);
           if (location.hash !== nextHash) {
             location.hash = nextHash;
@@ -25630,10 +25806,11 @@
 
         let stepAdvanced = false;
         for (let w = 0; w < 20; w++) {
-          if (aborted) return false;
+          if (aborted || !canNavigate()) return false;
           if (w === 5 && readPageStepInfo() === stepBefore && getContinuousDomFingerprint() === fpBefore) {
             if (!usedHash && hasPageHashPattern) {
               const seqPagesNav2 = isNamedRoutePage ? await resolveSeqPagesForHashNav() : null;
+              if (!canNavigate()) return false;
               const altHash = buildSpeakingOpenPageHash(location.hash, nextStepHashNum, seqPagesNav2);
               if (location.hash !== altHash) {
                 location.hash = altHash;
@@ -25643,7 +25820,7 @@
               const retryBtn = wantPrev ? findSpeakingOpenPrevBtn() : findSpeakingOpenNextBtn();
               if (retryBtn) {
                 usedBtn = true;
-                await smartClick(retryBtn);
+                await smartClick(retryBtn, null, null, canNavigate);
               }
             }
           }
@@ -25656,10 +25833,11 @@
           if (profNext.pageKind !== 'loading' && changed) {
             if (isAiPageKind(profNext.pageKind)) {
               for (let r = 0; r < 4 && !isAiControlsReady(profNext.pageKind); r++) {
-                if (aborted) return false;
+                if (aborted || !canNavigate()) return false;
                 await sleep(250);
               }
             }
+            if (!canNavigate()) return false;
             stepAdvanced = true;
             if (!stepAfter) return true;
             const mAfter = stepAfter.match(/^(\d+)\s*\/\s*(\d+)$/);
@@ -25684,9 +25862,24 @@
     return navigateExerciseToPage(targetPageNum);
   }
 
+  function createAiAnswerPageGuard(accountSig) {
+    const section = curSecKey();
+    const step = readPageStepInfo();
+    const tab = readActiveTabVisitTag();
+    return function () {
+      return !aborted && getActiveChatAccountSig() === accountSig && curSecKey() === section &&
+        readPageStepInfo() === step && readActiveTabVisitTag() === tab;
+    };
+  }
+
   // 泛化单页执行器：按当前页真实题型自动完成填入或合成评测（不触发终局提交）
   async function completeCurrentPageWithoutFinalSubmit(pageNum, totalPages, mpOpts) {
     if (aborted) return { ok: false, aborted: true };
+    const accountSig = mpOpts?.accountSig ?? getActiveChatAccountSig();
+    if (accountSig !== getActiveChatAccountSig()) {
+      stopSubmitFlowAndReport(AI_ANSWER_ACCOUNT_CHANGED);
+      return { ok: false, pendingReview: true };
+    }
     const prof = detectPageProfile();
     const kind = prof.pageKind;
     const total = Math.max(1, Number(totalPages) || 1);
@@ -25848,6 +26041,7 @@
     }
 
     if (kind === 'short_answer' || kind === 'objective_choice' || kind === 'banked_cloze' || kind === 'generic_exercise') {
+      const canApply = createAiAnswerPageGuard(accountSig);
       if (kind === 'objective_choice' && typeof collectDropdownSelectBlocks === 'function' && typeof peekDropdownSelectOptions === 'function') {
         const explicitChoiceEl = findFirstRendered('[class*="single-choice"], [class*="multi-choice"], [class*="multiple-choice"]');
         const ddBlks = !explicitChoiceEl ? collectDropdownSelectBlocks() : [];
@@ -25895,32 +26089,45 @@
       }
 
       setStep('自动填入第 ' + pageNum + '/' + total + ' 页（' + (prof.pageLabel || kind) + '）…', 65);
+      if (!canApply()) {
+        stopSubmitFlowAndReport(accountSig !== getActiveChatAccountSig() ? AI_ANSWER_ACCOUNT_CHANGED : '题面已变化，已暂停补做');
+        return { ok: false, pendingReview: true };
+      }
       let expectedCount = 0;
       let applied = 0;
+      const answerChecks = [];
       if (kind === 'objective_choice') {
         expectedCount = getExpectedCountForPageKind('objective_choice');
-        applied = await applyObjectiveChoice(aiRes);
+        applied = await applyObjectiveChoice(aiRes, answerChecks, canApply);
       } else if (kind === 'banked_cloze') {
         expectedCount = collectBankedClozeInputs().length;
-        applied = await applyBankedCloze(aiRes);
+        applied = await applyBankedCloze(aiRes, answerChecks, canApply);
       } else if (kind === 'short_answer') {
         expectedCount = collectShortAnswerNodes().textareas.length;
-        applied = await applyShortAnswer(aiRes);
+        applied = await applyShortAnswer(aiRes, answerChecks, canApply);
       } else if (kind === 'generic_exercise') {
         const preGenericCnt = scanGenericInteractiveControls().length;
-        applied = await applyGenericExerciseActions(aiRes);
-        expectedCount = scanGenericInteractiveControls().length || preGenericCnt;
+        applied = await applyGenericExerciseActions(aiRes, answerChecks, canApply);
+        expectedCount = Math.max(preGenericCnt, scanGenericInteractiveControls().length);
       }
 
       if (aborted) return { ok: false, aborted: true };
+      if (accountSig !== getActiveChatAccountSig()) {
+        stopSubmitFlowAndReport(AI_ANSWER_ACCOUNT_CHANGED);
+        return { ok: false, pendingReview: true };
+      }
       if (!(applied > 0)) return { ok: false };
       let pageComplete = true;
       await sleep(350);
       if (aborted) return { ok: false, aborted: true };
+      if (!canApply()) {
+        stopSubmitFlowAndReport(accountSig !== getActiveChatAccountSig() ? AI_ANSWER_ACCOUNT_CHANGED : '题面已变化，已暂停补做');
+        return { ok: false, pendingReview: true };
+      }
       if (kind === 'objective_choice' || kind === 'banked_cloze' || kind === 'short_answer') {
-        pageComplete = !(expectedCount > 0 && countActualFilledControls(kind) < expectedCount);
+        pageComplete = applied >= expectedCount && countActualFilledControls(kind) >= expectedCount && answerChecks.every(check => check());
       } else if (kind === 'generic_exercise') {
-        pageComplete = !(expectedCount > 0 && applied < expectedCount);
+        pageComplete = applied >= expectedCount && answerChecks.every(check => check());
       }
       if (!pageComplete) {
         toast('第 ' + pageNum + ' 页存在漏题未填，已暂停翻页提交，请人工核对', true);
@@ -25939,8 +26146,12 @@
   async function ensureMultiPagePrevPagesCompleted(startPageIdx, totalPages, mpOpts) {
     const limit = Math.max(0, Math.floor(Number(startPageIdx) || 0));
     if (!limit) return true;
+    const accountSig = mpOpts?.accountSig ?? getActiveChatAccountSig();
+    const sameAccount = () => getActiveChatAccountSig() === accountSig;
+    if (!sameAccount()) return stopSubmitFlowAndReport(AI_ANSWER_ACCOUNT_CHANGED);
     const prevProbe = await probeMultiPagePrevDone(limit);
     if (aborted) { setStep('已中止', null); return false; }
+    if (!sameAccount()) return stopSubmitFlowAndReport(AI_ANSWER_ACCOUNT_CHANGED);
     if (!prevProbe || !prevProbe.ok || !Array.isArray(prevProbe.missingPages) || !prevProbe.missingPages.length) {
       return true;
     }
@@ -25955,14 +26166,17 @@
     try {
       for (let mi = 0; mi < prevProbe.missingPages.length; mi++) {
         if (aborted) { setStep('已中止', null); return false; }
+        if (!sameAccount()) return stopSubmitFlowAndReport(AI_ANSWER_ACCOUNT_CHANGED);
         const missPageNum = prevProbe.missingPages[mi];
         setStep('跳回第 ' + missPageNum + '/' + total + ' 页补齐未完成题目…', 42 + mi * 10);
-        const navOk = await navigateExerciseToPage(missPageNum);
+        const navOk = await navigateExerciseToPage(missPageNum, sameAccount);
+        if (!sameAccount()) return stopSubmitFlowAndReport(AI_ANSWER_ACCOUNT_CHANGED);
         if (!navOk) {
           toast('未能自动跳转到第 ' + missPageNum + ' 页补做，请手动切至第 ' + missPageNum + ' 页完成后再提交', true);
           return false;
         }
-        const stepRes = await completeCurrentPageWithoutFinalSubmit(missPageNum, total, mpOpts);
+        const stepRes = await completeCurrentPageWithoutFinalSubmit(missPageNum, total, { ...mpOpts, accountSig });
+        if (!sameAccount()) return stopSubmitFlowAndReport(AI_ANSWER_ACCOUNT_CHANGED);
         if (!stepRes || !stepRes.ok) {
           return false;
         }
@@ -25972,7 +26186,8 @@
       }
 
       setStep('返回第 ' + targetSubmitPage + '/' + total + ' 页准备提交…', 88);
-      const backOk = await navigateExerciseToPage(targetSubmitPage);
+      const backOk = await navigateExerciseToPage(targetSubmitPage, sameAccount);
+      if (!sameAccount()) return stopSubmitFlowAndReport(AI_ANSWER_ACCOUNT_CHANGED);
       if (!backOk) {
         toast('已补齐前置页，但自动返回第 ' + targetSubmitPage + ' 页失败，请手动切回末页提交', true);
         return false;
@@ -27124,11 +27339,12 @@
     return false;
   }
 
-  function clickSubmitConfirmationOnce(button, previousDialogs) {
+  function clickSubmitConfirmationOnce(button, previousDialogs, answersStillMatch) {
     const confirmationHash = String(location.hash || '');
     return clickFinalSubmitOnce(button, function () {
       if (String(location.hash || '') !== confirmationHash || findSubmitConfirmation(previousDialogs) !== button
         || readVisibleUnipusSubmitAlert() || findPendingSubmitConfirmation()) return false;
+      if (answersStillMatch && !answersStillMatch()) return false;
       pendingSubmitConfirmation = { sectionKey: curSecKey(), button: button, dialog: findSubmitModalContainer(button), previousDialogs: previousDialogs };
     });
   }
@@ -27159,7 +27375,12 @@
     return stopSubmitFlowAndReport('口语均分 ' + avg.toFixed(1) + ' 分低于阈值 ' + submitMin + ' 分，已保留作答并暂停提交');
   }
 
+  const AI_ANSWER_ACCOUNT_CHANGED = '课程账号已切换，已暂停本次作答，请核对当前页面';
+
   async function submitAiPage(sbtnOpt, pageKindOpt, opts) {
+    const accountSig = opts?.accountSig ?? getActiveChatAccountSig();
+    const sameAccount = () => accountSig === getActiveChatAccountSig();
+    if (!sameAccount()) return stopSubmitFlowAndReport(AI_ANSWER_ACCOUNT_CHANGED);
     const origCtx = ctx();
     const origSecKey = curSecKey();
     const origGroupId = String((origCtx && origCtx.group) || '').toLowerCase();
@@ -27176,13 +27397,14 @@
     // 部分填入统一门禁：存在漏题未填时，无论页面有无提交按钮，均严禁执行提交
     const isCountedFillKind = pageKind === 'objective_choice' || pageKind === 'banked_cloze' || pageKind === 'short_answer';
     const hasAppliedArg = !!(opts && typeof opts.appliedCount === 'number');
+    const answersStillMatch = () => !opts?.answerChecks || opts.answerChecks.every(check => check());
+    const changedAnswerMsg = '已填答案发生变化，已暂停提交，请核对当前页面';
+    if (!answersStillMatch()) return stopSubmitFlowAndReport(changedAnswerMsg);
     if (pageKind && pageKind !== 'speaking_open' && expectedCount > 0) {
       const actualFilled = isCountedFillKind ? countActualFilledControls(pageKind) : appliedCount;
-      const hasPartialMiss = isCountedFillKind
-        ? ((hasAppliedArg || actualFilled > 0) && actualFilled < expectedCount)
-        : (hasAppliedArg && appliedCount < expectedCount);
+      const filledShown = hasAppliedArg ? Math.min(appliedCount, actualFilled) : actualFilled;
+      const hasPartialMiss = (hasAppliedArg || actualFilled > 0) && filledShown < expectedCount;
       if (hasPartialMiss) {
-        const filledShown = actualFilled;
         const partialMsg = '本地已填入 ' + filledShown + '/' + expectedCount + ' 题 · 待核对 / 待人工核对（存在漏题未填，已暂停提交）';
         logEvent(partialMsg, 'warn');
         setStep(partialMsg, 95);
@@ -27201,12 +27423,11 @@
       const stepMatch = stepInfo.match(/^(\d+)\s*\/\s*(\d+)$/);
       const hasMorePages = !!(stepMatch && Number(stepMatch[1]) < Number(stepMatch[2]));
       if (!hasMorePages && stepMatch && Number(stepMatch[1]) > 1 && !opts?.skipPrevMultiPageCheck &&
-          !(await ensureMultiPagePrevPagesCompleted(Number(stepMatch[1]) - 1, Number(stepMatch[2])))) return false;
+          !(await ensureMultiPagePrevPagesCompleted(Number(stepMatch[1]) - 1, Number(stepMatch[2]), { accountSig }))) return false;
       if (!hasMorePages && !checkMultiPageSpeakingAverageBeforeSubmit()) return false;
       const actualFilledDom = isCountedFillKind ? countActualFilledControls(pageKind) : 0;
-      const filledAllDom = isCountedFillKind ? Math.max(appliedCount, actualFilledDom) : appliedCount;
-      const hasExplicitPartialApply = !!(opts && typeof opts.appliedCount === 'number' && opts.appliedCount < requiredCount && actualFilledDom < requiredCount);
-      const allTargetsApplied = !hasExplicitPartialApply && filledAllDom >= requiredCount;
+      const filledAllDom = isCountedFillKind ? actualFilledDom : appliedCount;
+      const allTargetsApplied = (!hasAppliedArg || appliedCount >= requiredCount) && filledAllDom >= requiredCount;
 
       const confirmedRequests = new Set();
       const pendingRequests = new Set();
@@ -27227,8 +27448,10 @@
       const saveDeadline = Date.now() + 4500;
       for (let poll = 0; poll <= 15 && Date.now() <= saveDeadline; poll++) {
         if (poll) await sleep(300);
+        if (!sameAccount()) return stopSubmitFlowAndReport(AI_ANSWER_ACCOUNT_CHANGED);
         if (aborted || !isSavePage()) return stopSubmitFlowAndReport(aborted ? '已中止' : '页面已切换 · 已停止保存确认');
         const response = await sendRuntimeMsgAsync({ type: 'GET_SUBMIT_RECEIPT', t: fillStartTs, includeSaves: true }, 1500);
+        if (!sameAccount()) return stopSubmitFlowAndReport(AI_ANSWER_ACCOUNT_CHANGED);
         if (aborted || !isSavePage()) {
           setStep(aborted ? '已中止' : '页面已切换 · 已停止保存确认', null);
           return false;
@@ -27259,8 +27482,10 @@
         return stopSubmitFlowAndReport('待核对（' + issue + '，本地新写入 ' + freshSavedCount + '/' + requiredCount + ' 题，已暂停翻页）');
       }
 
+      if (!answersStillMatch()) return stopSubmitFlowAndReport(changedAnswerMsg);
       const confirmedCount = Math.max(freshSavedCount, confirmedRequests.size);
       if (confirmedRequests.size && allTargetsApplied && confirmedCount >= requiredCount) {
+        if (opts?.appliedPage) markMultiPageStepCompleted(opts.appliedPage);
         if (!hasMorePages) {
           recordSubmitTimestamp(origSecKey, origCtx);
           startCooldownTimer();
@@ -27272,16 +27497,17 @@
           '本组保存回执 ' + confirmedRequests.size + ' 条，本地新草稿 ' + freshSavedCount + '/' + requiredCount + ' 题';
         logEvent('AI 提交完成：无提交按钮页平台已保存（' + evidence + '）', 'ok');
         setStep('平台已保存（回执确认）', 100);
-        await maybeAutoNextAfterSubmit();
+        await maybeAutoNextAfterSubmit(() => sameAccount() && answersStillMatch());
         return true;
       }
 
       if (hasMorePages && confirmedRequests.size === 0 && allTargetsApplied) {
+        if (opts?.appliedPage) markMultiPageStepCompleted(opts.appliedPage);
         const localLabel = '本地已填入（第 ' + stepMatch[1] + '/' + stepMatch[2] + ' 页，' + filledAllDom + '/' + requiredCount + ' 题，待翻页）';
         toast(localLabel + (isEffectiveAutoNext() ? '，即将自动翻至下一页…' : '，请翻至下一页继续作答'), true);
         logEvent('多页练习 ' + localLabel + '（无独立提交按钮）', 'ok');
         setStep(localLabel, 100);
-        await maybeAutoNextAfterSubmit();
+        await maybeAutoNextAfterSubmit(() => sameAccount() && answersStillMatch());
         return true;
       }
 
@@ -27305,7 +27531,7 @@
 
     const subStepM = (readPageStepInfo() || '').match(/^(\d+)\s*\/\s*(\d+)$/);
     if (subStepM && Number(subStepM[1]) > 1 && !(opts && opts.skipPrevMultiPageCheck)) {
-      const prevOk = await ensureMultiPagePrevPagesCompleted(Number(subStepM[1]) - 1, Number(subStepM[2]));
+      const prevOk = await ensureMultiPagePrevPagesCompleted(Number(subStepM[1]) - 1, Number(subStepM[2]), { accountSig });
       if (!prevOk) return false;
       sbtn = findSubmit() || sbtn;
       if (!sbtn) {
@@ -27331,6 +27557,7 @@
     const submitTab = readActiveTabVisitTag();
     const submitScope = readActiveResultScope();
     const exerciseChanged = function () {
+      if (!sameAccount()) return true;
       const tab = readActiveTabVisitTag();
       if (submitTab && tab && submitTab !== tab) return true;
       const scope = readActiveResultScope();
@@ -27338,7 +27565,7 @@
     };
     const stopForExerciseChange = function () {
       try { chrome.runtime.sendMessage({ type: 'CDP_DETACH' }, function () { void chrome.runtime.lastError; }); } catch (e) { /* ignore */ }
-      return stopSubmitFlowAndReport('练习已切换 · 提交结果待核对，请先查看平台记录');
+      return stopSubmitFlowAndReport(sameAccount() ? '练习已切换 · 提交结果待核对，请先查看平台记录' : AI_ANSWER_ACCOUNT_CHANGED);
     };
     let preDomSnap;
     let submitStartTs;
@@ -27346,13 +27573,17 @@
     setStep('正在提交页面…', 94);
     const didClick = await clickFinalSubmitOnce(sbtn, function () {
       if (String(location.hash || '') !== submitFromHash || exerciseChanged()) return false;
+      if (!answersStillMatch()) return false;
       preDomSnap = captureDomResultSnapshot();
       previousDialogs = visibleSubmitDialogs();
       submitStartTs = Date.now();
+      if (opts?.appliedPage) markMultiPageStepCompleted(opts.appliedPage);
     });
     if (aborted || curSecKey() !== origSecKey) { setStep(aborted ? '已中止' : '页面已切换', null); return false; }
+    if (!sameAccount()) return stopForExerciseChange();
     if (!didClick) {
       try { chrome.runtime.sendMessage({ type: 'CDP_DETACH' }, function () { void chrome.runtime.lastError; }); } catch (e) { /* ignore */ }
+      if (!answersStillMatch()) return stopSubmitFlowAndReport(changedAnswerMsg);
       return stopSubmitFlowAndReport('本次未点击提交（提交按钮不可用或未触发点击，请人工核对）');
     }
 
@@ -27382,8 +27613,10 @@
       const okBtn = !attemptedConfirmOk && findSubmitConfirmation(previousDialogs);
       if (okBtn) {
         attemptedConfirmOk = true;
-        clickedConfirmOk = await clickSubmitConfirmationOnce(okBtn, previousDialogs);
+        clickedConfirmOk = await clickSubmitConfirmationOnce(okBtn, previousDialogs, () => !exerciseChanged() && answersStillMatch());
         if (aborted || curSecKey() !== origSecKey) { setStep(aborted ? '已中止' : '页面已切换', null); return false; }
+        if (exerciseChanged()) return stopForExerciseChange();
+        if (!clickedConfirmOk && !answersStillMatch()) return stopSubmitFlowAndReport(changedAnswerMsg);
         continue;
       }
       const detail = findDetailBtn();
@@ -27549,13 +27782,15 @@
     toast(receiptStatus === 'ok'
       ? ('已提交并收到平台成功回执（' + receiptNote + '）')
       : '已执行页面提交，请在页面查看作答状态或分数', true);
-    await maybeAutoNextAfterSubmit();
+    await maybeAutoNextAfterSubmit(sameAccount);
     return true;
   }
 
   async function applyAiResultToPage(pageKind, res, doSubmit, opts) {
     const fromLockedFlow = !!(opts && opts.fromLockedFlow);
     const allowLowScoreRedo = !!(opts && opts.allowLowScoreRedo);
+    const accountSig = opts?.accountSig ?? getActiveChatAccountSig();
+    if (accountSig !== getActiveChatAccountSig()) return stopSubmitFlowAndReport(AI_ANSWER_ACCOUNT_CHANGED);
     if (runLocked && !fromLockedFlow) return false;
     if (!res) {
       toast('请先生成 AI 参考结果', true);
@@ -27586,56 +27821,65 @@
 
     try {
       if (!(await ensureAiAnswerState(pageKind))) return false;
+      if (accountSig !== getActiveChatAccountSig()) return stopSubmitFlowAndReport(AI_ANSWER_ACCOUNT_CHANGED);
+      const canApply = createAiAnswerPageGuard(accountSig);
       if (doSubmit) {
         const c0 = ctx();
         if (c0) allowRunGroupKey = c0.course + '|' + c0.group + '|';
         const preStepM = (readPageStepInfo() || '').match(/^(\d+)\s*\/\s*(\d+)$/);
         if (preStepM && Number(preStepM[1]) > 1) {
-          const prevOk = await ensureMultiPagePrevPagesCompleted(Number(preStepM[1]) - 1, Number(preStepM[2]));
+          const prevOk = await ensureMultiPagePrevPagesCompleted(Number(preStepM[1]) - 1, Number(preStepM[2]), { accountSig });
           if (!prevOk) return false;
         }
       }
+      if (!canApply()) return stopSubmitFlowAndReport(accountSig !== getActiveChatAccountSig() ? AI_ANSWER_ACCOUNT_CHANGED : '题面已变化，已暂停作答');
       const preDraftSnap = captureAutoSavedDraftSnapshot();
       const fillStartTs = Date.now();
       let applied = 0;
       let expectedCount = 0;
+      const answerChecks = [];
       if (pageKind === 'objective_choice') {
         expectedCount = getExpectedCountForPageKind('objective_choice');
-        applied = await applyObjectiveChoice(res);
+        applied = await applyObjectiveChoice(res, answerChecks, canApply);
       } else if (pageKind === 'banked_cloze') {
         expectedCount = collectBankedClozeInputs().length;
-        applied = await applyBankedCloze(res);
+        applied = await applyBankedCloze(res, answerChecks, canApply);
       } else if (pageKind === 'short_answer') {
         expectedCount = collectShortAnswerNodes().textareas.length;
-        applied = await applyShortAnswer(res);
+        applied = await applyShortAnswer(res, answerChecks, canApply);
       } else if (pageKind === 'generic_exercise') {
         const preGenericCount = scanGenericInteractiveControls().length;
-        applied = await applyGenericExerciseActions(res);
-        expectedCount = scanGenericInteractiveControls().length || preGenericCount;
+        applied = await applyGenericExerciseActions(res, answerChecks, canApply);
+        expectedCount = Math.max(preGenericCount, scanGenericInteractiveControls().length);
       } else {
         toast('当前题型不支持自动填入', true);
         return false;
       }
       if (aborted) { setStep('已中止', null); return false; }
+      if (!canApply()) return stopSubmitFlowAndReport(accountSig !== getActiveChatAccountSig() ? AI_ANSWER_ACCOUNT_CHANGED : '题面已变化，已暂停作答');
       if (!applied) return false;
       let pageComplete = true;
       if (pageKind === 'objective_choice' || pageKind === 'banked_cloze' || pageKind === 'short_answer') {
         const filledNow = countActualFilledControls(pageKind);
-        pageComplete = !(expectedCount > 0 && filledNow < expectedCount);
+        pageComplete = applied >= expectedCount && filledNow >= expectedCount && answerChecks.every(check => check());
       } else if (pageKind === 'generic_exercise') {
-        pageComplete = !(expectedCount > 0 && applied < expectedCount);
+        pageComplete = applied >= expectedCount && answerChecks.every(check => check());
       }
       const curStepM = (readPageStepInfo() || '').match(/^(\d+)\s*\/\s*(\d+)$/);
-      if (curStepM && pageComplete) markMultiPageStepCompleted(Number(curStepM[1]));
       setStep('正在填入页面（' + getBasicModeShort(pageKind) + ' · ' + applied + ' 项）…', 85);
       if (!doSubmit) {
+        if (curStepM && pageComplete) markMultiPageStepCompleted(Number(curStepM[1]));
         setStep('已填入页面 · 待核对（' + getBasicModeShort(pageKind) + '）', 100);
         return true;
       }
       await sleep(350);
       if (aborted) { setStep('已中止', null); return false; }
+      if (!canApply()) return stopSubmitFlowAndReport(accountSig !== getActiveChatAccountSig() ? AI_ANSWER_ACCOUNT_CHANGED : '题面已变化，已暂停作答');
       return await submitAiPage(null, pageKind, {
+        accountSig: accountSig,
         appliedCount: applied,
+        answerChecks: answerChecks,
+        appliedPage: curStepM && pageComplete ? Number(curStepM[1]) : 0,
         expectedCount: expectedCount,
         fillStartTs: fillStartTs,
         preDraftSnap: preDraftSnap,
@@ -27659,8 +27903,10 @@
     if (!ctx()) { toast('请先打开课程练一练页面'); return false; }
     let secKey = curSecKey();
     if (!secKey || !isAiPageKind(pageKind)) return false;
+    const accountSig = getActiveChatAccountSig();
 
     if (!aiConfigState.loaded) await refreshAiConfigState(true);
+    if (accountSig !== getActiveChatAccountSig()) return stopSubmitFlowAndReport(AI_ANSWER_ACCOUNT_CHANGED);
     if (!aiConfigState.configured || !aiConfigState.hostGranted) {
       toast(!aiConfigState.configured ? '请先配置 AI 接口与密钥' : '请先在 AI 设置页授予接口域名权限', true);
       openAiSettingsPage();
@@ -27708,6 +27954,7 @@
       }
       const maxRedos = doSubmit ? retryMaxCountGet() : 0;
       for (let redoAttempt = 0; redoAttempt <= maxRedos; redoAttempt++) {
+        if (accountSig !== getActiveChatAccountSig()) return stopSubmitFlowAndReport(AI_ANSWER_ACCOUNT_CHANGED);
         if (aborted) return false;
         lastLowScoreRedoTriggered = false;
         const allowMoreRedo = !!doSubmit && redoAttempt < maxRedos;
@@ -27808,6 +28055,7 @@
           toast('已读取复习页全部正解（' + expCntNow + ' 题），免调 AI 直接修正…', true);
           const directOk = await applyAiResultToPage(pageKind, directRes, doSubmit, {
             fromLockedFlow: true,
+            accountSig,
             allowLowScoreRedo: allowMoreRedo
           });
           if (directOk) return true;
@@ -27850,6 +28098,7 @@
           toast('命中当前页 AI 缓存，直接执行' + (doSubmit ? '填入并提交' : '填入') + '…', true);
           const cachedApplyOk = await applyAiResultToPage(pageKind, cached.res, doSubmit, {
             fromLockedFlow: true,
+            accountSig,
             allowLowScoreRedo: allowMoreRedo
           });
           logEvent('AI ' + (doSubmit ? '填入并提交' : '填入') + (cachedApplyOk ? '完成（缓存）' : '未完成（缓存）'), cachedApplyOk ? 'ok' : 'err');
@@ -27860,7 +28109,7 @@
         if (uiBtnText) uiBtnText.textContent = redoAttempt > 0 ? ('低分重做 ' + redoAttempt + '/' + maxRedos + '…') : 'AI 生成中…';
         setStep(redoAttempt > 0 ? ('低分自动重做（第 ' + redoAttempt + '/' + maxRedos + ' 次）：重新请求 AI 解答…') : '调用 AI 生成解答…', 15);
         const nextAutoAct = doSubmit ? (aiActionModeGet() === 'auto' ? 'auto' : 'submit') : 'fill';
-        const res = await runAiAssist(pageKind, { autoAction: nextAutoAct, fromMainBtn: true, allowLowScoreRedo: allowMoreRedo });
+        const res = await runAiAssist(pageKind, { autoAction: nextAutoAct, fromMainBtn: true, accountSig, allowLowScoreRedo: allowMoreRedo });
         if (res) return true;
         if (lastLowScoreRedoTriggered && allowMoreRedo && !aborted) continue;
         return false;
@@ -28657,7 +28906,6 @@
     const step = readPageStepInfo();
     const tabTag = readActiveTabVisitTag();
     const account = getActiveChatAccountSig();
-    const uid = detectActiveUserId();
     const marker = 'data-uph-speaking-write-' + (++mainWorldAttrSeq);
     const anchors = [...new Set([readActivePrimaryTabEl(), readExerciseSubTabs().find(isSubTabActive)].filter(Boolean))];
     const states = anchors.map(function (el) {
@@ -28681,7 +28929,10 @@
       mainGuard: 'var speakingAnchors=Array.from(document.body.querySelectorAll("[' + marker + ']"));'
         + 'var speakingAnchorStates=' + JSON.stringify(states.sort()) + ';'
         + normUserIdToken.toString() + decodeJwtPayload.toString() + detectActiveUserId.toString()
-        + 'if(!document.documentElement.hasAttribute(' + JSON.stringify(marker) + ')||location.hash!==' + JSON.stringify(hash) + '||detectActiveUserId()!==' + JSON.stringify(uid)
+        + hashCacheString.toString() + getActiveChatAccountSig.toString()
+        + isElementNotHidden.toString() + readPageStepInfo.toString()
+        + 'if(!document.documentElement.hasAttribute(' + JSON.stringify(marker) + ')||location.hash!==' + JSON.stringify(hash) + '||getActiveChatAccountSig()!==' + JSON.stringify(account)
+        + '||readPageStepInfo()!==' + JSON.stringify(step)
         + '||JSON.stringify(speakingAnchors.map(function(el){return JSON.stringify([el.getAttribute("aria-selected"),el.getAttribute("aria-current"),el.getAttribute("class")]);}).sort())!==JSON.stringify(speakingAnchorStates))'
         + '{info.reason="page-changed";return JSON.stringify(info);}'
     };
@@ -28794,10 +29045,10 @@
   }
 
   let lastInjectInfo = '';
-  function persistSpeakingUserstateMirrorToLocalStorage(pageEntries) {
+  function persistSpeakingUserstateMirrorToLocalStorage(pageEntries, expectedKey) {
     if (!Array.isArray(pageEntries) || !pageEntries.length) return false;
     const k = stateKey();
-    if (!k) return false;
+    if (!k || (expectedKey !== undefined && k !== expectedKey)) return false;
     try {
       const raw = localStorage.getItem(k);
       if (!raw) return false;
@@ -29106,31 +29357,37 @@
     if (!c || !c.course || !c.group) return false;
     if (!isReviewState() && !isInReviewPage() && !hasReviewDomEvidence()) return false;
     const curStep = (typeof readPageStepInfo === 'function' ? readPageStepInfo() : '') || '';
-    const healKey = c.course + '|' + c.group + '|' + curStep;
+    const healKey = JSON.stringify([getActiveChatAccountSig(), location.hash, readActiveTabVisitTag(), curStep]);
     if (!forceOpt && lastHealedReviewReplayKey === healKey) return false;
 
+    const mirrorKey = stateKey();
+    const guard = guardSpeakingWrite(function () {
+      return !runLocked && (isReviewState() || isInReviewPage() || hasReviewDomEvidence());
+    });
     healingReviewReplayBusy = true;
     try {
       const schema = await fetchGroupSummarySchema(c.course, c.group);
+      if (!guard.canWrite()) return false;
       const extIdxMap = (schema && schema.indexMap) || null;
       const extQList = (schema && Array.isArray(schema.questionsList) && schema.questionsList.length) ? schema.questionsList : null;
       const lsMeta = readLocalUserstateMeta();
       const curPageHint = (typeof resolveCurrentSpeakingPageHint === 'function' ? resolveCurrentSpeakingPageHint() : '') || c.page || 'p_1';
       const curDomCount = items().length;
-      const core = '(function(){var out={ok:false,healed:0,entries:[]};try{'
+      const core = '(function(){var info={ok:false,healed:0,entries:[]};try{'
+        + guard.mainGuard
         + MAIN_WORLD_FIND_REACT_CTX
         + 'var curHint=' + JSON.stringify(curPageHint) + ';'
         + 'var cands=[].slice.call(document.querySelectorAll(\'[class*="sentencesToRead"],[class*="pclayout"]\')).slice(0,80);'
         + 'var rest=[].slice.call(document.querySelectorAll(\'li,div\')).slice(0,800);'
         + 'var rCtx=findReactCtx(cands.concat(rest),' + JSON.stringify(extIdxMap) + ',curHint,' + JSON.stringify(extQList) + ',' + JSON.stringify(lsMeta) + ');'
-        + 'if(!rCtx||!rCtx.canWriteUs)return JSON.stringify(out);'
+        + 'if(!rCtx||!rCtx.canWriteUs)return JSON.stringify(info);'
         + 'var us=rCtx.us,idxMap=rCtx.idxMap,al=rCtx.al;'
         + 'var pks=[];'
         + 'Object.keys(idxMap).concat(Object.keys(us)).concat([curHint]).forEach(function(k){'
         + '  if(/^p_\\d+$/.test(k)&&pks.indexOf(k)<0)pks.push(k);'
         + '});'
         + 'function strVal(v){return typeof v==="string"&&v.trim()?v.trim():"";}'
-        + 'function numScore(v){var n=Number(v);if(!isFinite(n)||n<=0)return 0;return n<=1?Math.round(n*100):Math.round(n);}'
+        + 'function numScore(v,ratio){if(typeof v!=="number"&&(typeof v!=="string"||!v.trim()))return;var n=Number(v);if(!Number.isFinite(n)||n<0||n>100)return;return ratio&&n<=1?Math.round(n*100):n;}'
         + 'function hasNonNumericKey(obj){if(!obj||typeof obj!=="object"||Array.isArray(obj))return false;return Object.keys(obj).some(function(k){return !/^\\d+$/.test(k);});}'
         + 'function maxNumLen(m){if(!m||typeof m!=="object")return 0;var mx=-1;Object.keys(m).forEach(function(k){if(/^\\d+$/.test(k)){var n=Number(k);if(n>mx)mx=n;}});return mx>=0?mx+1:0;}'
         + 'function findNestedRec(m,pk,sCk,bCk,idx){'
@@ -29183,29 +29440,29 @@
         + '  var pageItems=[];var pageChanged=(dirtySub||dirtyBase);var pageHealedCount=0;'
         + '  for(var i=0;i<maxLen;i++){'
         + '    var curSub=subMap[i]||subMap[String(i)]||null;'
-        + '    if(curSub&&strVal(curSub.recordUrl)&&numScore(curSub.score)>0){'
-        + '      pageItems.push({url:strVal(curSub.recordUrl),score:numScore(curSub.score),accuracy:numScore(curSub.correctness)||numScore(curSub.score),fluency:numScore(curSub.smooth)||numScore(curSub.score),completed:numScore(curSub.completed)||100,details:Array.isArray(curSub.scoreDetails)?curSub.scoreDetails:[]});'
-        + '      if(!baseMap[i]&&!baseMap[String(i)])baseMap[i]=Object.assign({},curSub);'
+        + '    if(curSub&&strVal(curSub.recordUrl)&&numScore(curSub.score)!==undefined){'
+        + '      pageItems[i]={url:strVal(curSub.recordUrl),score:numScore(curSub.score),accuracy:numScore(curSub.correctness),fluency:numScore(curSub.smooth),completed:numScore(curSub.completed),details:Array.isArray(curSub.scoreDetails)?curSub.scoreDetails:[]};'
+        + '      if(!baseMap[i]){baseMap[i]=Object.assign({},curSub);pageChanged=true;}'
         + '      continue;'
         + '    }'
-        + '    var srcBase=baseMap[i]||baseMap[String(i)]||findNestedRec(rawSub,pk,subCk,baseCk,i)||findNestedRec(rawBase,pk,subCk,baseCk,i)||null;'
+        + '    var srcBase=baseMap[i]||baseMap[String(i)]||findNestedRec(rawSub,pk,subCk,baseCk,i)||findNestedRec(rawBase,pk,subCk,baseCk,i)||curSub||null;'
         + '    var allowAl=(off>=0&&(nextOff==null||(off+i)<nextOff));'
         + '    var aEntry=allowAl?(al[off+i]||al[String(off+i)]||null):null;'
         + '    var stu=(aEntry&&aEntry.student_answer)||null;'
         + '    var rd=(aEntry&&aEntry.recordDetail)||(stu&&stu.recordDetail)||null;'
         + '    var recUrl=strVal(srcBase&&srcBase.recordUrl)||strVal(aEntry&&aEntry.recordUrl)||strVal(stu&&stu.recordUrl)||strVal(stu&&stu.recordUrlArr&&stu.recordUrlArr[0])||strVal(rd&&rd.recordUrl)||strVal(stu&&Array.isArray(stu.payloads)&&stu.payloads[0]&&stu.payloads[0].url);'
         + '    if(!recUrl)continue;'
-        + '    var sc=numScore(srcBase&&srcBase.score)||numScore(rd&&rd.score)||numScore(aEntry&&aEntry.pct)||numScore(aEntry&&aEntry.score)||95;'
-        + '    var acc=numScore(srcBase&&srcBase.correctness)||numScore(rd&&rd.correctness)||sc;'
-        + '    var flu=numScore(srcBase&&srcBase.smooth)||numScore(rd&&rd.smooth)||sc;'
-        + '    var cmp=numScore(srcBase&&srcBase.completed)||numScore(rd&&rd.completed)||100;'
+        + '    var sc=numScore(srcBase&&srcBase.score)??numScore(rd&&rd.score)??numScore(aEntry&&aEntry.pct,true)??numScore(aEntry&&aEntry.score,true);'
+        + '    var acc=numScore(srcBase&&srcBase.correctness)??numScore(rd&&rd.correctness);'
+        + '    var flu=numScore(srcBase&&srcBase.smooth)??numScore(rd&&rd.smooth);'
+        + '    var cmp=numScore(srcBase&&srcBase.completed)??numScore(rd&&rd.completed);'
         + '    var det=(srcBase&&Array.isArray(srcBase.scoreDetails)&&srcBase.scoreDetails)||(rd&&Array.isArray(rd.scoreDetails)&&rd.scoreDetails)||[];'
         + '    if(det.length){det=det.map(function(d){if(!d||typeof d!=="object")return d;var cw=String(d.char||d.word||"").toLowerCase().replace(/^[^a-z0-9\']+|[^a-z0-9\']+$/g,"");return cw?Object.assign({},d,{char:cw,word:cw}):d;});}'
-        + '    else if(pk===curHint){var domLis=document.querySelectorAll(\'[class*="sentencesToRead--item"]\');var liNode=domLis[i];if(liNode){var ws=(String(liNode.textContent||"").replace(/^\\s*\\d+\\s*[.、]\\s*/,"").match(/[A-Za-z0-9]+(?:\'[A-Za-z0-9]+)?/g)||[]);det=ws.map(function(w){var lw=w.toLowerCase();return{char:lw,word:lw,score:sc};});}}'
+        + '    else if(sc!==undefined&&pk===curHint){var domLis=document.querySelectorAll(\'[class*="sentencesToRead--item"]\');var liNode=domLis[i];if(liNode){var ws=(String(liNode.textContent||"").replace(/^\\s*\\d+\\s*[.、]\\s*/,"").match(/[A-Za-z0-9]+(?:\'[A-Za-z0-9]+)?/g)||[]);det=ws.map(function(w){var lw=w.toLowerCase();return{char:lw,word:lw,score:sc};});}}'
         + '    var uRec={recordUrl:recUrl,audioUrl:recUrl,score:sc,recordId:0,smooth:flu,completed:cmp,correctness:acc,type:1};'
         + '    if(det.length)uRec.scoreDetails=det;'
         + '    subMap[i]=uRec;baseMap[i]=Object.assign({},uRec);'
-        + '    pageItems.push({url:recUrl,score:sc,accuracy:acc,fluency:flu,completed:cmp,details:det});'
+        + '    pageItems[i]={url:recUrl,score:sc,accuracy:acc,fluency:flu,completed:cmp,details:det};'
         + '    pageChanged=true;pageHealedCount++;'
         + '  }'
         + '  if(pageChanged&&(pageHealedCount>0||pageItems.length>0)){'
@@ -29213,22 +29470,23 @@
         + '    var cks=[subCk];if(baseCk!==subCk)cks.push(baseCk);'
         + '    var pPl={};pPl[subCk]=subMap;if(baseCk!==subCk)pPl[baseCk]=baseMap;'
         + '    batchWrites.push({pk:pk,cks:cks,payloadByCk:pPl});'
-        + '    out.entries.push({pk:pk,ck:subCk,items:pageItems});'
-        + '    changed=true;out.healed+=(pageHealedCount>0?pageHealedCount:1);'
+        + '    info.entries.push({pk:pk,ck:subCk,items:pageItems});'
+        + '    changed=true;info.healed+=(pageHealedCount>0?pageHealedCount:1);'
         + '  }'
         + '}'
         + 'if(changed){'
         + '  for(var wi=0;wi<batchWrites.length;wi++){var bw=batchWrites[wi];rCtx.commitPageUserstate(bw.pk,bw.cks,bw.payloadByCk,curHint);}'
         + '  rCtx.flushOuterSaveData(nextUs);'
         + '}'
-        + 'out.ok=true;out.viaRedux=!!rCtx.hasReduxDispatch;'
-        + '}catch(e){out.err=String(e);}'
-        + 'return JSON.stringify(out);})()';
-      const r = await runMainWorld(core, 'data-uph-heal-rev', 350);
-      lastHealedReviewReplayKey = healKey;
+        + 'info.ok=true;info.viaRedux=!!rCtx.hasReduxDispatch;'
+        + '}catch(e){info.err=String(e);}'
+        + 'return JSON.stringify(info);})()';
+      const r = await runMainWorld(core, 'data-uph-heal-rev', 350, guard.canWrite);
+      if (!guard.canWrite()) return false;
+      if (r && r.ok) lastHealedReviewReplayKey = healKey;
       if (r && r.ok && r.healed > 0) {
         if (Array.isArray(r.entries) && r.entries.length) {
-          persistSpeakingUserstateMirrorToLocalStorage(r.entries);
+          persistSpeakingUserstateMirrorToLocalStorage(r.entries, mirrorKey);
         }
         return true;
       }
@@ -29236,6 +29494,7 @@
     } catch (e) {
       return false;
     } finally {
+      guard.cancel();
       healingReviewReplayBusy = false;
     }
   }
@@ -31114,7 +31373,7 @@
               throw new Error('第 ' + (i + 1) + ' 题原音下载失败（' + ((ed && ed.message) || ed) + '）');
             }
             const audioBytes = b64ToBytes(b64);
-            const decoded = await decodeAndHumanize16k(audioBytes, doHum);
+            const decoded = await decodeAndHumanize16k(audioBytes, doHum, MAX_ORIGINAL_AUDIO_SECONDS);
             const pcm = decoded.pcm;
             const wavBytes = decoded.wavBytes;
 
@@ -31128,10 +31387,10 @@
                   hostedUrl = await uploadAudio(new Blob([wavBytes], { type: 'audio/wav' }), 'q' + (i + 1) + '.wav');
                   upTag = '去重原音已上传';
                 } else {
-                  const isWav = /\.wav(\?|#|$)/i.test(origUrl);
-                  const ext = isWav ? '.wav' : '.mp3';
-                  const mime = isWav ? 'audio/wav' : 'audio/mpeg';
-                  hostedUrl = await uploadAudio(new Blob([audioBytes], { type: mime }), 'q' + (i + 1) + ext);
+                  const originalFormat = detectOriginalAudioType(audioBytes);
+                  const media = originalFormat ? audioBytes : encodeWav16k(pcm);
+                  const { mime, ext } = originalFormat || { mime: 'audio/wav', ext: '.wav' };
+                  hostedUrl = await uploadAudio(new Blob([media], { type: mime }), 'q' + (i + 1) + ext);
                   upTag = '原音已上传';
                 }
               } catch (eu) {
@@ -31159,7 +31418,7 @@
               for (let rt = 1; rt <= maxOrigRetries && (Number(r.total) || 0) < origRetryMin && !aborted; rt++) {
                 const prevBestSc = Math.round(r.total);
                 try {
-                  const altDec = await decodeAndHumanize16k(audioBytes, true);
+                  const altDec = await decodeAndHumanize16k(audioBytes, true, MAX_ORIGINAL_AUDIO_SECONDS);
                   if (aborted) throw new Error('已中止');
                   try { cfg = await getSig(); } catch (egR) { if (!cfg) throw egR; }
                   const rRetry = await evalPcm(altDec.pcm, cfg.sig, cfg.ts, text, userId);
@@ -32102,6 +32361,7 @@
     }
     if (uiBox && uiBox.style.display === 'none' && !userHidden) {
       uiBox.style.display = '';
+      syncEmbeddedSettingsVisibility();
       if (violetPetCtrl) violetPetCtrl.setVisible(true);
     }
     buildUI();
@@ -32369,6 +32629,7 @@
         if (willShow) {
           userHidden = false;
           uiBox.style.display = '';
+          syncEmbeddedSettingsVisibility();
           if (violetPetCtrl) violetPetCtrl.setVisible(true);
           if (uiBox._clamp) uiBox._clamp();
           refreshPanelOnShow();
@@ -32388,6 +32649,7 @@
           closeOpenModalsForHide();
           stopPreviewAudio();
           uiBox.style.display = 'none';
+          syncEmbeddedSettingsVisibility();
           if (violetPetCtrl) violetPetCtrl.setVisible(false);
         }
       }

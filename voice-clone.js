@@ -167,6 +167,7 @@
   let quotaOutcomeTime = 0;
   let quotaTimer = null;
   let quotaPageSuspended = false;
+  let quotaPanelVisible = !isEmbedded || window.parent === window;
   let quotaConfigRefresh = null;
   let savedBgState = {
     loaded: false,
@@ -690,7 +691,7 @@
     const regionId = currentRegionId();
     const workspaceId = workspace.value.trim().toLowerCase();
     const model = modelSelect?.value || MODEL;
-    const visible = !quotaPageSuspended && Boolean(detailsBox?.open) && document.visibilityState !== 'hidden';
+    const visible = quotaPanelVisible && !quotaPageSuspended && Boolean(detailsBox?.open) && document.visibilityState !== 'hidden';
     let reason = '';
     if (!supportsQuotaHost || !hasBgBridge() || typeof chrome.permissions?.request !== 'function') reason = '本机额度助手仅支持 Windows 版 Microsoft Edge。';
     else if (regionId !== 'cn-beijing') reason = quotaErrors.get('UNSUPPORTED_REGION');
@@ -1811,7 +1812,13 @@
     }
     window.addEventListener('message', (event) => {
       if (!isEmbedded || !event || event.source !== window.parent || event.origin !== 'https://ucontent.unipus.cn') return;
-      if (!event.data || event.data.type !== 'UH_FOCUS_SECTION') return;
+      if (event.data?.source !== 'unipus-helper-parent') return;
+      if (event.data.type === 'UH_SETTINGS_VISIBILITY' && typeof event.data.visible === 'boolean') {
+        quotaPanelVisible = event.data.visible;
+        void refreshFreeQuota();
+        return;
+      }
+      if (event.data.type !== 'UH_FOCUS_SECTION') return;
       if (event.data.section === 'voice-clone') {
         focusVoiceCloneSection();
       } else if (event.data.section === 'ai-main') {

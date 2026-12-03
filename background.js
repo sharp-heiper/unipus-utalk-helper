@@ -526,6 +526,8 @@ async function edgeTTS(text, voice, rate, pitch, verOverride, signal) {
 }
 
 const activeTtsControllers = new Map();
+const activeOriginalAudioControllers = new Map();
+let legacyOriginalAudioRequestSeq = 0;
 
 async function edgeTTSWithRetry(text, voice, rate, pitch, signal) {
   const primaryVer = ttsVer();
@@ -2065,6 +2067,9 @@ function cleanupTabSession(tid, opts) {
   purgeLogsByTab(tid);
   abortActiveAiRequests('', tid, { allowSystem: true });
   for (const [key, controller] of activeTtsControllers) {
+    if (key.startsWith(tid + ':')) controller.abort();
+  }
+  for (const [key, controller] of activeOriginalAudioControllers) {
     if (key.startsWith(tid + ':')) controller.abort();
   }
 }
@@ -6426,7 +6431,7 @@ function discardSttAudioResponse(response) {
   try { Promise.resolve(response.body?.cancel?.()).catch(function () {}); } catch (e) { /* ignore */ }
 }
 
-async function readSttAudioStream(response, signal) {
+async function readAudioTransferStream(response, signal) {
   const length = Number(response.headers?.get('content-length'));
   if (length > MAX_STT_AUDIO_BYTES) {
     discardSttAudioResponse(response);
@@ -6450,7 +6455,7 @@ async function readSttAudioStream(response, signal) {
       }
       chunks.push(value);
     }
-    return { ok: false, code: 'TIMEOUT', err: '下载语音转写音频超时' };
+    return { ok: false, code: 'TIMEOUT', err: '下载音频超时' };
   } finally {
     if (!drained) {
       try { Promise.resolve(reader.cancel()).catch(function () {}); } catch (e) { /* ignore */ }
@@ -6894,7 +6899,7 @@ async function handleTranscribeAudio(msg, sender, tabId) {
           discardSttAudioResponse(r);
           return { ok: false, code: 'INVALID_AUDIO', err: '音频地址返回了非音频内容' };
         }
-        const download = await readSttAudioStream(r, ac?.signal);
+        const download = await readAudioTransferStream(r, ac?.signal);
         if (dlEntry.abortedByUser) return { ok: false, code: 'ABORTED', err: '已中止语音转写请求' };
         const afterRead = interruption();
         if (afterRead) return afterRead;
@@ -7956,45 +7961,94 @@ chrome.runtime.onMessage.addListener(function (msg, sender, sendResponse) {
       return;
     }
 
-    if (msg.type === 'GET_AUDIO') {
-      if (!resolveCdpSenderTabId(sender).ok) {
+    if (msg.type === 'GET_AUDIO' || msg.type === 'GET_AUDIO_ABORT') {
+      const target = resolveCdpSenderTabId(sender);
+      if (!target.ok) {
         sendResponse({ ok: false, err: 'forbidden-sender' });
+        return;
+      }
+      const reqId = msg.reqId == null ? '' : String(msg.reqId);
+      if ((reqId && !/^[\w.-]{1,100}$/.test(reqId)) || (msg.type === 'GET_AUDIO_ABORT' && !reqId)) {
+        sendResponse({ ok: false, err: 'invalid-audio-request' });
+        return;
+      }
+      const key = target.tabId + ':' + (reqId || 'legacy:' + (++legacyOriginalAudioRequestSeq));
+      if (msg.type === 'GET_AUDIO_ABORT') {
+        activeOriginalAudioControllers.get(key)?.abort();
+        sendResponse({ ok: true });
         return;
       }
       if (!isAllowedAudioUrl(msg.url)) {
         sendResponse({ ok: false, err: 'blocked-host' });
         return;
       }
-      // 注：Fetch 规范不允许在扩展上下文里传跨源 referrer（会直接 TypeError），所以不传
-      const tries = [
-        { credentials: 'include' },
-        { credentials: 'omit' }
-      ];
-      let last = '';
-      for (let i = 0; i < tries.length; i++) {
-        const ac = typeof AbortController === 'function' ? new AbortController() : null;
-        const timer = ac ? setTimeout(function () { try { ac.abort(); } catch (e) {} }, 15000) : null;
-        try {
-          const r = await fetch(msg.url, { credentials: tries[i].credentials, redirect: 'manual', signal: ac?.signal });
-          if (isMediaRedirectResponse(r)) {
-            sendResponse({ ok: false, err: 'audio-redirect' });
-            return;
-          }
-          if (r.url && !isAllowedAudioUrl(r.url)) {
-            sendResponse({ ok: false, err: 'blocked-host' });
-            return;
-          }
-          if (!r.ok) { last = 'http-' + r.status; continue; }
-          const buf = await r.arrayBuffer();
-          sendResponse({ ok: true, b64: toBase64(new Uint8Array(buf)) });
-          return;
-        } catch (e) {
-          last = (e && e.name === 'AbortError') ? 'timeout' : String((e && e.message) || e);
-        } finally {
-          if (timer) clearTimeout(timer);
-        }
+      if (activeOriginalAudioControllers.has(key)) {
+        sendResponse({ ok: false, err: 'duplicate-audio-request' });
+        return;
       }
-      sendResponse({ ok: false, err: last || 'empty' });
+      const request = new AbortController();
+      activeOriginalAudioControllers.set(key, request);
+      let last = '';
+      try {
+        for (const credentials of ['include', 'omit']) {
+          if (request.signal.aborted) break;
+          const ac = new AbortController();
+          const abortAttempt = function () { ac.abort(); };
+          request.signal.addEventListener('abort', abortAttempt, { once: true });
+          const timer = setTimeout(abortAttempt, 15000);
+          try {
+            const response = await fetch(msg.url, { credentials, redirect: 'manual', signal: ac.signal });
+            if (ac.signal.aborted) {
+              discardSttAudioResponse(response);
+              last = 'timeout';
+              continue;
+            }
+            if (isMediaRedirectResponse(response) || response.redirected) {
+              discardSttAudioResponse(response);
+              sendResponse({ ok: false, err: 'audio-redirect' });
+              return;
+            }
+            if (response.url && !isAllowedAudioUrl(response.url)) {
+              discardSttAudioResponse(response);
+              sendResponse({ ok: false, err: 'blocked-host' });
+              return;
+            }
+            if (!response.ok) {
+              discardSttAudioResponse(response);
+              last = 'http-' + response.status;
+              continue;
+            }
+            if (!isAudioTransferType(readResponseMediaType(response))) {
+              discardSttAudioResponse(response);
+              sendResponse({ ok: false, err: 'invalid-audio' });
+              return;
+            }
+            const download = await readAudioTransferStream(response, ac.signal);
+            if (ac.signal.aborted) {
+              last = 'timeout';
+              continue;
+            }
+            if (!download.ok) {
+              sendResponse({ ok: false, err: download.code === 'AUDIO_TOO_LARGE' ? 'audio-too-large' : 'invalid-audio' });
+              return;
+            }
+            if (!detectSttAudioMeta(download.bytes)) {
+              sendResponse({ ok: false, err: 'invalid-audio' });
+              return;
+            }
+            sendResponse({ ok: true, b64: toBase64(download.bytes) });
+            return;
+          } catch (e) {
+            last = ac.signal.aborted || (e && e.name === 'AbortError') ? 'timeout' : 'network-error';
+          } finally {
+            clearTimeout(timer);
+            request.signal.removeEventListener('abort', abortAttempt);
+          }
+        }
+        sendResponse({ ok: false, err: request.signal.aborted ? 'audio-aborted' : (last || 'network-error') });
+      } finally {
+        activeOriginalAudioControllers.delete(key);
+      }
       return;
     }
 
