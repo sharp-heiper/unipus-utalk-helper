@@ -205,7 +205,7 @@
       }
     } catch (e) { /* ignore */ }
     if (!badgeEl.textContent) {
-      badgeEl.textContent = 'v3.6.0';
+      badgeEl.textContent = 'v3.6.1';
     }
   }
 

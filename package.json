@@ -2,7 +2,7 @@
   "name": "unipus-score-helper-edge",
   "private": true,
   "license": "MIT",
-  "version": "3.6.0",
+  "version": "3.6.1",
   "description": "Unipus 练一练助手（浏览器扩展，无构建步骤）",
   "scripts": {
     "check": "node --check background.js && node --check content.js && node --check violet-pet.js && node --check ai-settings.js && node --check onboarding.js && node --check voice-clone.js",

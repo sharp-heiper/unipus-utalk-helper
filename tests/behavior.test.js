@@ -798,7 +798,7 @@ function loadBackgroundSandbox(opts) {
     runtime: {
       id: 'ext-test-id',
       lastError: null,
-      getManifest: () => ({ version: '3.6.0' }),
+      getManifest: () => ({ version: '3.6.1' }),
       getURL: (p) => 'chrome-extension://ext-test-id/' + String(p || ''),
       onMessage: { addListener: (fn) => { listeners.onMessage = fn; } },
       onInstalled: { addListener: (fn) => { listeners.onInstalled = fn; } }
@@ -1003,7 +1003,7 @@ function loadAiSettingsSandbox(opts) {
   const chromeMock = {
     runtime: {
       lastError: null,
-      getManifest: () => ({ version: '3.6.0' }),
+      getManifest: () => ({ version: '3.6.1' }),
       getURL: (path) => 'chrome-extension://ext-test-id/' + path,
       sendMessage: (msg, cb) => {
         sentMessages.push(msg);
@@ -1159,7 +1159,7 @@ function loadOnboardingSandbox(opts) {
   const chromeMock = {
     runtime: {
       lastError: null,
-      getManifest: () => ({ version: '3.6.0' }),
+      getManifest: () => ({ version: '3.6.1' }),
       sendMessage: (msg, cb) => {
         sentMessages.push(msg);
         Promise.resolve(runtimeHandler(msg)).then((res) => { if (cb) cb(res); });
@@ -1524,7 +1524,7 @@ function loadContentSandbox(opts) {
     runtime: {
       id: 'ext-test-id',
       lastError: null,
-      getManifest: () => ({ version: '3.6.0' }),
+      getManifest: () => ({ version: '3.6.1' }),
       getURL: (p) => 'chrome-extension://ext-test-id/' + String(p || ''),
       sendMessage: (msg, cb) => {
         runtimeCalls.push(msg);
@@ -3253,10 +3253,10 @@ test('23.screenshot_and_ax_subtree: 无题区容器截图直接返回空串不�
 });
 
 // 24. 版本号一致性校验
-test('24.version_360_consistency: manifest.json 与 package.json 版本号均为 3.6.0 且文档同步', () => {
+test('24.version_361_consistency: manifest.json 与 package.json 版本号均为 3.6.1 且文档同步', () => {
   const manifest = JSON.parse(readSource('manifest.json'));
   const pkg = JSON.parse(readSource('package.json'));
-  assert.strictEqual(manifest.version, '3.6.0');
+  assert.strictEqual(manifest.version, '3.6.1');
   assert.strictEqual(pkg.version, manifest.version);
   for (const filename of ['README.md', 'onboarding.html', 'onboarding.js', 'ai-settings.html', 'ai-settings.js', 'content.js']) {
     assert.ok(readSource(filename).includes('v' + manifest.version), filename + ' 版本号必须同步');
@@ -14642,7 +14642,7 @@ test('81.lowscore_gate_fractional_cache_section_avg_and_delayed_same_score', asy
 test('82.v360_utalk_stt_vision_multichoice_cloze_and_speaking_retell: 清单隔离、STT语音转写、视觉识图、原生多选、选词防重与口语低分重写全链路', async () => {
   // Part A：manifest.json 权限白名单与 web_accessible_resources 拆分校验
   const manifest82 = JSON.parse(readSource('manifest.json'));
-  assert.strictEqual(manifest82.version, '3.6.0');
+  assert.strictEqual(manifest82.version, '3.6.1');
   assert.deepStrictEqual(manifest82.permissions, ['debugger', 'tabs', 'webRequest', 'storage']);
   assert.deepStrictEqual(manifest82.host_permissions, [
     'https://*.unipus.cn/*',

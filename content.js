@@ -1,4 +1,4 @@
-/* Unipus 练一练助手 v3.6.0
+/* Unipus 练一练助手 v3.6.1
  * 支持经典/挖空跟读智能自动切换、免录音（Edge TTS + 声学指纹去重 + 低分重测 + 自然漂移 + 自动空交解锁填空）、抓原音、直接写分四大模式；
  * 支持全量题型精准识别与防呆保护（纯精听页禁用提交），4 类 AI 辅助题型 3 档作答模式、AI 模式自由对话答疑、四层高命中缓存与只读课程进度扫描导航。
  */
@@ -13615,7 +13615,7 @@
     titleEl.textContent = '练一练助手';
     const subEl = document.createElement('span');
     subEl.className = 'uh-sub';
-    let extVer = '3.6.0';
+    let extVer = '3.6.1';
     try {
       const mf = chrome && chrome.runtime && typeof chrome.runtime.getManifest === 'function' ? chrome.runtime.getManifest() : null;
       if (mf && mf.version) extVer = mf.version;
